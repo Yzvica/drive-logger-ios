@@ -119,7 +119,9 @@ extension ISO8601DateFormatter {
 /// 案内中の画面: 上に次の案内、真ん中に地図、下に残りの距離と終了ボタン
 struct NaviRunView: View {
     @ObservedObject private var navi = Navigator.shared
+    @ObservedObject private var settings = AppSettings.shared
     @State private var confirmStop = false
+    @State private var showVolume = false
 
     var body: some View {
         let b = navi.banner
@@ -157,7 +159,7 @@ struct NaviRunView: View {
                 }
                 Spacer()
                 Button {
-                    navi.muted.toggle()
+                    showVolume = true
                 } label: {
                     Image(systemName: navi.muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                         .font(.title2)
@@ -176,6 +178,35 @@ struct NaviRunView: View {
         .confirmationDialog("案内を終わりますか?", isPresented: $confirmStop, titleVisibility: .visible) {
             Button("終了する", role: .destructive) { navi.stop() }
         }
+        .sheet(isPresented: $showVolume) {
+            NaviVolumeSheet(navi: navi, settings: settings)
+                .presentationDetents([.height(300)])
+        }
+    }
+}
+
+/// 声の大きさ・音楽を小さくするか・消音。案内中の画面のスピーカーのボタンで開く
+struct NaviVolumeSheet: View {
+    @ObservedObject var navi: Navigator
+    @ObservedObject var settings: AppSettings
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text("ナビの声").font(.headline)
+            HStack(spacing: 12) {
+                Image(systemName: "speaker.fill").foregroundStyle(.secondary)
+                Slider(value: $settings.naviVolume, in: 0.1...1, step: 0.05, onEditingChanged: { editing in
+                    if !editing { navi.sayTest() }
+                })
+                Image(systemName: "speaker.wave.3.fill").foregroundStyle(.secondary)
+                Text("\(Int((settings.naviVolume * 100).rounded()))%").monospacedDigit().frame(width: 48, alignment: .trailing)
+            }
+            Toggle("話すあいだ音楽を小さくする", isOn: $settings.naviDuck)
+            Toggle("声を出さない", isOn: $navi.muted)
+            Text("声は音楽と同じ iPhone の音量で出ます。ここでは声だけを小さくできます。声が聞こえにくいときは 100% にして「音楽を小さくする」をオンにしてください。")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(20)
     }
 }
 

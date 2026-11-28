@@ -575,14 +575,17 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
 
     // MARK: - 声
 
-    private func say(_ texts: [String]) {
+    private func say(_ texts: [String], force: Bool = false) {
         let list = texts.filter { !$0.isEmpty }
-        guard !list.isEmpty, !muted else { return }
+        guard !list.isEmpty, force || !muted else { return }
+        let volume = Float(AppSettings.shared.naviVolume)
+        let duck = AppSettings.shared.naviDuck
         queue.async {
             let s = AVAudioSession.sharedInstance()
             do {
-                // ナビの声: ほかの音(音楽・ほかのナビ)は小さくして、話し声のアプリは一時停止してもらう
-                try s.setCategory(.playback, mode: .voicePrompt, options: [.duckOthers, .interruptSpokenAudioAndMixWithOthers])
+                // ナビの声: ほかの音(音楽・ほかのナビ)は小さくして(設定でやめられる)、話し声のアプリは一時停止してもらう
+                try s.setCategory(.playback, mode: .voicePrompt,
+                                  options: duck ? [.duckOthers, .interruptSpokenAudioAndMixWithOthers] : [.mixWithOthers, .interruptSpokenAudioAndMixWithOthers])
                 try s.setActive(true)
             } catch {
                 NSLog("ナビの声のオーディオを設定できません: \(error)")
@@ -591,9 +594,16 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
                 let u = AVSpeechUtterance(string: t)
                 u.voice = AVSpeechSynthesisVoice(language: "ja-JP")
                 u.rate = AVSpeechUtteranceDefaultSpeechRate * 1.05
+                u.volume = volume
                 self.synth.speak(u)
             }
         }
+    }
+
+    /// 音量の設定を変えたときに、その大きさで試しに話す
+    func sayTest() {
+        queue.async { self.synth.stopSpeaking(at: .immediate) }
+        say(["この大きさで案内します"], force: true)
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
