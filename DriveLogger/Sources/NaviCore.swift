@@ -36,6 +36,9 @@ struct NaviGuideData: Codable {
     /// 高速道路の区間
     var exp: [[Int]]
     var savedAt: String?
+    /// 経由地 [[緯度, 経度], ...](地図で置いた点のうち、出発と到着を除いたもの)。
+    /// 案内のデータには無いので、アプリが受け取るときにコースの一覧の点から足す。前の版で受け取ったものは nil
+    var via: [[Double]]? = nil
 }
 
 struct GeoPoint: Equatable {
@@ -84,10 +87,12 @@ struct NaviLine {
     /// 一般道の区間(距離 m)
     let free: [ClosedRange<Double>]
     let exp: [ClosedRange<Double>]
+    /// 経由地の、線の最初からの距離(m。順番どおり)
+    let via: [Double]
 
     var length: Double { acc.last ?? 0 }
 
-    init(pts: [GeoPoint], steps: [Step], roads: [(at: Double, name: String)] = [], free: [ClosedRange<Double>] = [], exp: [ClosedRange<Double>] = []) {
+    init(pts: [GeoPoint], steps: [Step], roads: [(at: Double, name: String)] = [], free: [ClosedRange<Double>] = [], exp: [ClosedRange<Double>] = [], via: [GeoPoint] = []) {
         self.pts = pts
         var acc: [Double] = [0]
         for k in pts.indices.dropFirst() { acc.append(acc[k - 1] + geoDistance(pts[k - 1], pts[k])) }
@@ -96,6 +101,39 @@ struct NaviLine {
         self.roads = roads
         self.free = free
         self.exp = exp
+        self.via = NaviLine.place(via, pts: pts, acc: acc)
+    }
+
+    /// 経由地を線の上に置く(順番に、前の経由地より先でいちばん近い所)
+    static func place(_ via: [GeoPoint], pts: [GeoPoint], acc: [Double]) -> [Double] {
+        guard pts.count >= 2 else { return [] }
+        var out: [Double] = []
+        var from = 0
+        for v in via {
+            let cosLat = cos(v.lat * .pi / 180)
+            var best: (at: Double, off: Double, k: Int)?
+            for k in from..<(pts.count - 1) {
+                let a = pts[k], b = pts[k + 1]
+                let ax = (a.lon - v.lon) * 111_320 * cosLat, ay = (a.lat - v.lat) * 110_950
+                let bx = (b.lon - v.lon) * 111_320 * cosLat, by = (b.lat - v.lat) * 110_950
+                let dx = bx - ax, dy = by - ay
+                let len2 = dx * dx + dy * dy
+                let t = len2 < 1e-6 ? 0 : max(0, min(1, -(ax * dx + ay * dy) / len2))
+                let off = ((ax + t * dx) * (ax + t * dx) + (ay + t * dy) * (ay + t * dy)).squareRoot()
+                if best == nil || off < best!.off - 1 { best = (at: acc[k] + t * (acc[k + 1] - acc[k]), off: off, k: k) }
+            }
+            // 道筋から 2km 以上離れた点(置き損ね)は数えない
+            guard let b = best, b.off < 2000 else { continue }
+            out.append(b.at)
+            from = b.k
+        }
+        return out
+    }
+
+    /// m より先の次の経由地(何番目か・距離 m)。無ければ nil
+    func nextVia(after m: Double) -> (index: Int, at: Double)? {
+        guard let k = via.firstIndex(where: { $0 > m + 30 }) else { return nil }
+        return (k, via[k])
     }
 
     /// 地図の案内のデータから作る。点が 2 つ未満なら nil
@@ -114,7 +152,8 @@ struct NaviLine {
         let ranges = { (list: [[Int]]) -> [ClosedRange<Double>] in
             list.compactMap { r -> ClosedRange<Double>? in r.count == 2 && at(r[0]) <= at(r[1]) ? at(r[0])...at(r[1]) : nil }
         }
-        self.init(pts: pts, steps: steps, roads: g.roads.map { (at: at($0.i), name: NaviSpeech.clean($0.name)) }, free: ranges(g.free), exp: ranges(g.exp))
+        let via = (g.via ?? []).compactMap { v -> GeoPoint? in v.count == 2 ? GeoPoint(lat: v[0], lon: v[1]) : nil }
+        self.init(pts: pts, steps: steps, roads: g.roads.map { (at: at($0.i), name: NaviSpeech.clean($0.name)) }, free: ranges(g.free), exp: ranges(g.exp), via: via)
     }
 
     /// 線の最初から m の位置

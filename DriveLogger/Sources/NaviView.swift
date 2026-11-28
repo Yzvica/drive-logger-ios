@@ -146,6 +146,9 @@ struct NaviRunView: View {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("残り \(b.remaining)").font(.headline).monospacedDigit()
+                    if !b.via.isEmpty {
+                        Text(b.via).font(.subheadline.bold()).monospacedDigit().foregroundStyle(.orange).lineLimit(1).minimumScaleFactor(0.8)
+                    }
                     Text(b.detour ? "Apple の経路で案内中" : b.current).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     if !navi.address.isEmpty {
                         Label(navi.address, systemImage: "mappin.and.ellipse")
