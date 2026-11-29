@@ -43,6 +43,15 @@ final class AppSettings: ObservableObject {
         didSet { UserDefaults.standard.set(travelMode.rawValue, forKey: "travelMode") }
     }
 
+    /// ナビの声の大きさ(0.1〜1。iPhone の音量に対する割合。音楽と同じ音量を使うので、声だけ小さくできる)
+    @Published var naviVolume: Double {
+        didSet { UserDefaults.standard.set(naviVolume, forKey: "naviVolume") }
+    }
+    /// ナビが話すあいだ、音楽を小さくする
+    @Published var naviDuck: Bool {
+        didSet { UserDefaults.standard.set(naviDuck, forKey: "naviDuck") }
+    }
+
     /// 記録中、GPS が切れたとき・戻ったときにバイブで知らせる
     @Published var gpsVibrate: Bool {
         didSet { UserDefaults.standard.set(gpsVibrate, forKey: "gpsVibrate") }
@@ -79,6 +88,8 @@ final class AppSettings: ObservableObject {
         rainRadar = d.object(forKey: "rainRadar") as? Bool ?? true
         uploadWifiOnly = d.object(forKey: "uploadWifiOnly") as? Bool ?? true
         gpsVibrate = d.object(forKey: "gpsVibrate") as? Bool ?? true
+        naviVolume = min(1, max(0.1, d.object(forKey: "naviVolume") as? Double ?? 1))
+        naviDuck = d.object(forKey: "naviDuck") as? Bool ?? true
         travelMode = d.string(forKey: "travelMode").flatMap(TravelMode.init(rawValue:)) ?? .car
         mapStyle = d.string(forKey: "mapStyle").flatMap(MapStyle.init(rawValue:)) ?? .appleStandard
         mapHeadingUp = d.bool(forKey: "mapHeadingUp")

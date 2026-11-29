@@ -82,6 +82,22 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
     private var lastUIUpdate: TimeInterval = 0
     private var lastMetaSave: TimeInterval = 0
 
+    /// 画面に出す値は、ここにためて 1 秒に 1 回だけまとめて出す(メインスレッドで使う)。
+    /// 位置・加速度が来るたびに @Published を書き換えると、記録画面が 1 秒に何回も描き直される。
+    /// iPhone X では記録して 1 時間ほどで SwiftUI の描き直しが 10 秒を超え、iOS に終了させられた
+    /// (2026-11-29 伊豆で 4 回。.ips はどれも scene-update watchdog・メインスレッドは SwiftUI の更新中)
+    private struct PendingUI {
+        var speed: Double?
+        var speedEstimated = false
+        var horizontalAccuracy: Double?
+        var altitude: Double??
+        var horizontalG: Double?
+        var coach: CoachState?
+        var track: [CLLocationCoordinate2D] = []
+        var current: SessionMeta?
+    }
+    private var pending = PendingUI()
+
     private override init() {
         super.init()
         location.delegate = self
@@ -119,6 +135,7 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
             coach = nil
         }
         coachState = CoachState()
+        pending = PendingUI()
         altitudeM = nil
         prevForSpeed = nil
         estimatedSpeed = 0
@@ -399,18 +416,28 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         }
 
         DispatchQueue.main.async {
+            guard self.isRecording else { return }
             self.lastFixAccuracy = acc
             if acc <= GPSStatus.usableAccuracy { self.lastUsableFix = ProcessInfo.processInfo.systemUptime }
-            self.updateGPSStatus()
-            self.updateDisplayedSpeed(speed: speed, estimated: estimated)
-            self.horizontalAccuracy = loc.horizontalAccuracy
-            self.altitudeM = altitude
+            // 画面の値はためておき、1 秒ごとのタイマーでまとめて出す(publishUI)
+            if let s = speed {
+                self.pending.speed = s
+                self.pending.speedEstimated = false
+            } else if let e = estimated {
+                self.pending.speed = e
+                self.pending.speedEstimated = true
+            } else {
+                self.pending.speed = 0
+                self.pending.speedEstimated = false
+            }
+            self.pending.horizontalAccuracy = acc
+            self.pending.altitude = .some(altitude)
             if good {
-                self.track.append(loc.coordinate)
+                self.pending.track.append(loc.coordinate)
                 RainFetcher.shared.note(lat: loc.coordinate.latitude, lon: loc.coordinate.longitude, time: loc.timestamp)
                 AmedasFetcher.shared.note(lat: loc.coordinate.latitude, lon: loc.coordinate.longitude, time: loc.timestamp)
             }
-            self.io.async { let m = self.meta; DispatchQueue.main.async { if self.isRecording { self.current = m } } }
+            self.io.async { let m = self.meta; DispatchQueue.main.async { if self.isRecording { self.pending.current = m } } }
         }
     }
 
@@ -447,18 +474,22 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         return estimatedSpeed
     }
 
-    /// 画面の速度。GPS の速度 → 推定値 → 0 の順
-    private func updateDisplayedSpeed(speed: Double?, estimated: Double?) {
-        if let s = speed {
-            speedMS = s
-            speedEstimated = false
-        } else if let e = estimated {
-            speedMS = e
-            speedEstimated = true
-        } else {
-            speedMS = 0
-            speedEstimated = false
-        }
+    /// ためておいた画面の値を、まとめて出す(1 秒ごとのタイマーから。メインスレッド)。
+    /// アプリが裏にあるとき(画面を消した・ほかのアプリを開いた)は描かないので出さない(戻ったら次の 1 秒で出る)。
+    /// 値が変わらないものは書かない(@Published は同じ値でも描き直しを起こす)
+    private func publishUI() {
+        guard isRecording, UIApplication.shared.applicationState != .background else { return }
+        let p = pending
+        pending.track = []
+        pending.current = nil
+        if let v = p.speed, v != speedMS { speedMS = v }
+        if p.speedEstimated != speedEstimated { speedEstimated = p.speedEstimated }
+        if let v = p.horizontalAccuracy, v != horizontalAccuracy { horizontalAccuracy = v }
+        if let v = p.altitude, v != altitudeM { altitudeM = v }
+        if let v = p.horizontalG, v != horizontalG { horizontalG = v }
+        if let c = p.coach { coachState = c; pending.coach = nil }
+        if !p.track.isEmpty { track.append(contentsOf: p.track) }
+        if let m = p.current, m != current { current = m }
     }
 
     // MARK: - GPS の受信状態
@@ -474,6 +505,7 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             guard let self, self.isRecording else { return }
             self.updateGPSStatus()
+            self.publishUI()
             Watchdog.arm(mode: self.mode)
         }
         RunLoop.main.add(t, forMode: .common)
@@ -540,12 +572,13 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
             let dot = a.x * g.x + a.y * g.y + a.z * g.z
             let hx = a.x - dot * g.x, hy = a.y - dot * g.y, hz = a.z - dot * g.z
             let hg = (hx * hx + hy * hy + hz * hz).squareRoot()
-            if dm.timestamp - self.lastUIUpdate > 0.2 {
+            // 画面の横 G と G の点は、ためておいて 1 秒ごとに出す(publishUI)
+            if dm.timestamp - self.lastUIUpdate > 0.5 {
                 self.lastUIUpdate = dm.timestamp
                 let cs = self.coach?.state
                 DispatchQueue.main.async {
-                    self.horizontalG = hg
-                    if let cs { self.coachState = cs }
+                    self.pending.horizontalG = hg
+                    if let cs { self.pending.coach = cs }
                 }
             }
         }
