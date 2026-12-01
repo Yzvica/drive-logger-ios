@@ -171,6 +171,11 @@ struct NaviLine {
         return GeoPoint(lat: pts[lo].lat + (pts[hi].lat - pts[lo].lat) * t, lon: pts[lo].lon + (pts[hi].lon - pts[lo].lon) * t)
     }
 
+    /// m の所の線の向き(前後 10m)
+    func bearing(at m: Double) -> Double {
+        geoBearing(point(at: max(0, m - 10)), point(at: min(length, m + 10)))
+    }
+
     /// m の所の道の名前
     func road(at m: Double) -> String {
         var name = ""
@@ -338,7 +343,14 @@ final class NaviEngine {
     func update(_ p: GeoPoint, speed: Double, heading: Double?, hAcc: Double, time: Double) -> [String] {
         var out: [String] = []
         let h = speed > 2 ? heading : nil
-        guard let m = line.match(p, heading: h, near: progress) else { return out }
+        guard var m = line.match(p, heading: h, near: progress) else { return out }
+        // match は逆向きの所を避けるので、くねくね道では逆向きに走ると少し離れた別の所(向きの合う所)に付いてしまう。
+        // いちばん近い所が逆向きで、向きの合う所よりずっと近ければ、逆向きに走っているとみなす
+        if let hh = h, !m.against, let q = line.match(p, heading: nil, near: progress), q.off < 25, m.off > q.off + 25,
+           abs(angleDiff(hh, line.bearing(at: q.at))) > 120 {
+            m = q
+            m.against = true
+        }
         offDistance = m.off
         let free = line.inFree(m.at) != nil
         // 外れたか: 誤差を見込んで 45m より離れた状態が 5 秒続いたら(一般道の区間は直線なので見ない)
