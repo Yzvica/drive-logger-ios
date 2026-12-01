@@ -160,4 +160,53 @@ if let data = try? Data(contentsOf: URL(fileURLWithPath: args[1]).appendingPathC
     check("離れて開始 スタートで乗る", e.joined && (e.progress ?? 1e9) < 50 && !e.offRoute && st.contains("へ進みます"), st)
     check("方角", NaviSpeech.compass(0) == "北" && NaviSpeech.compass(44) == "北東" && NaviSpeech.compass(-100) == "西" && NaviSpeech.compass(179) == "南", NaviSpeech.compass(-100))
 }
+// 線を逆向きに走る(温泉などに寄って来た道を引き返した・止まっていたときに頼んだ Apple の経路と逆へ走り出した)。
+// 案内の左右が逆になるので、案内はせず、コースなら「逆の向き」と言って外れた扱いにする
+if let data = try? Data(contentsOf: URL(fileURLWithPath: args[1]).appendingPathComponent("free.json")),
+   let g = try? JSONDecoder().decode(NaviGuideData.self, from: data), let line = NaviLine(guide: g) {
+    // 曲がる案内のある所の 1.5km 先から、案内の所を過ぎるまで逆向きに走る
+    if let s = line.steps.first(where: { $0.at > 5000 && $0.kind != "arrive" && $0.kind != "free" && line.inFree($0.at) == nil }) {
+        func reverse(_ e: NaviEngine) -> [String] {
+            var said: [String] = []
+            var t = 0.0
+            // まず正しい向きに 300m 走って線に乗る
+            var m = s.at + 1200
+            while m < s.at + 1500 {
+                let br = geoBearing(line.point(at: m - 10), line.point(at: m + 10))
+                said += e.update(offset(line, m, 0), speed: 12, heading: br, hAcc: 8, time: t)
+                t += 1
+                m += 12
+            }
+            said.removeAll()
+            // 引き返す
+            m = s.at + 1500
+            while m > s.at - 300 {
+                let br = geoBearing(line.point(at: m + 10), line.point(at: m - 10))
+                said += e.update(offset(line, m, 0), speed: 12, heading: br, hAcc: 8, time: t)
+                said += e.tick(time: t + 0.5)
+                t += 1
+                m -= 12
+            }
+            return said
+        }
+        let course = NaviEngine(line: line)
+        let cs = reverse(course)
+        check("逆向き コース", course.offRoute && course.wrongWay && cs.first == "コースと逆の向きに進んでいます" && !cs.contains { $0.contains(s.text) },
+              cs.joined(separator: " | "))
+        let detour = NaviEngine(line: line, isDetour: true)
+        let ds = reverse(detour)
+        check("逆向き Apple の経路", detour.wrongWay && !ds.contains { $0.contains(s.text) }, ds.joined(separator: " | "))
+        // 向きを直して正しい向きに走れば、また案内する
+        var t = 1000.0
+        var m = s.at - 600
+        var again: [String] = []
+        while m < s.at + 50 {
+            let br = geoBearing(line.point(at: m - 10), line.point(at: m + 10))
+            again += course.update(offset(line, m, 0), speed: 12, heading: br, hAcc: 8, time: t)
+            t += 1
+            m += 12
+        }
+        check("逆向き 直したら戻る", !course.wrongWay && !course.offRoute && again.contains("コースに戻りました") && again.contains { $0.contains(s.text) }, again.joined(separator: " | "))
+    }
+}
 exit(failed ? 1 : 0)

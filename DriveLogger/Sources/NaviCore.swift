@@ -171,6 +171,11 @@ struct NaviLine {
         return GeoPoint(lat: pts[lo].lat + (pts[hi].lat - pts[lo].lat) * t, lon: pts[lo].lon + (pts[hi].lon - pts[lo].lon) * t)
     }
 
+    /// m の所の線の向き(前後 10m)
+    func bearing(at m: Double) -> Double {
+        geoBearing(point(at: max(0, m - 10)), point(at: min(length, m + 10)))
+    }
+
     /// m の所の道の名前
     func road(at m: Double) -> String {
         var name = ""
@@ -185,6 +190,8 @@ struct NaviLine {
         var at: Double
         /// 線からの距離(m)
         var off: Double
+        /// 進む向きが線の向きと逆(120 度より違う)。向きがわからないときは false
+        var against = false
     }
 
     /// 位置に近い線上の点。near(前回の距離)があればその前後を先に探し、heading(進む向き)と逆向きの所は避ける。
@@ -205,11 +212,14 @@ struct NaviLine {
                 let t = len2 < 1e-6 ? 0 : max(0, min(1, -(ax * dx + ay * dy) / len2))
                 let off = ((ax + t * dx) * (ax + t * dx) + (ay + t * dy) * (ay + t * dy)).squareRoot()
                 var score = off
+                var against = false
                 if let h = heading, len2 > 1 {
                     let segBearing = atan2(dx, dy) * 180 / .pi
-                    if abs(angleDiff(h, segBearing)) > 100 { score += 150 }
+                    let diff = abs(angleDiff(h, segBearing))
+                    if diff > 100 { score += 150 }
+                    against = diff > 120
                 }
-                let m = Match(at: acc[k] + t * (acc[k + 1] - acc[k]), off: off)
+                let m = Match(at: acc[k] + t * (acc[k + 1] - acc[k]), off: off, against: against)
                 if earliest { cands.append((m, score)) }
                 if best == nil || score < best!.1 { best = (m, score) }
             }
@@ -283,6 +293,8 @@ final class NaviEngine {
     private(set) var joined: Bool
     /// コースに乗る前の、いちばん近いコースの所
     private(set) var approach: NaviLine.Match?
+    /// 線の上を、線と逆向きに走っている(6 秒続いたら true)。案内の左右が逆になるので、このあいだは案内しない
+    private(set) var wrongWay = false
 
     /// 案内ごとに読み上げた段階(0 = まだ、1 = 遠く、2 = 近く、3 = まもなく)
     private var said: [Int]
@@ -290,6 +302,8 @@ final class NaviEngine {
     private var cruiseSaid = Set<Int>()
     private var offSince: Double?
     private var onSince: Double?
+    private var wrongSince: Double?
+    private var rightSince: Double?
     private var lastFix: Double?
     private var lastSpeed: Double = 0
     private var lastProgressAtFix: Double = 0
@@ -329,7 +343,14 @@ final class NaviEngine {
     func update(_ p: GeoPoint, speed: Double, heading: Double?, hAcc: Double, time: Double) -> [String] {
         var out: [String] = []
         let h = speed > 2 ? heading : nil
-        guard let m = line.match(p, heading: h, near: progress) else { return out }
+        guard var m = line.match(p, heading: h, near: progress) else { return out }
+        // match は逆向きの所を避けるので、くねくね道では逆向きに走ると少し離れた別の所(向きの合う所)に付いてしまう。
+        // いちばん近い所が逆向きで、向きの合う所よりずっと近ければ、逆向きに走っているとみなす
+        if let hh = h, !m.against, let q = line.match(p, heading: nil, near: progress), q.off < 25, m.off > q.off + 25,
+           abs(angleDiff(hh, line.bearing(at: q.at))) > 120 {
+            m = q
+            m.against = true
+        }
         offDistance = m.off
         let free = line.inFree(m.at) != nil
         // 外れたか: 誤差を見込んで 45m より離れた状態が 5 秒続いたら(一般道の区間は直線なので見ない)
@@ -343,15 +364,37 @@ final class NaviEngine {
             joined = true
             approach = nil
         }
+        // 線と逆向きに走っているか(線のそばで、向きがわかるときだけ見る)
+        if h != nil && m.off <= offLimit && !free {
+            if m.against {
+                rightSince = nil
+                if wrongSince == nil { wrongSince = time }
+                if let s = wrongSince, time - s >= 6 { wrongWay = true }
+            } else {
+                wrongSince = nil
+                if rightSince == nil { rightSince = time }
+                if let s = rightSince, time - s >= 3 { wrongWay = false }
+            }
+        } else if m.off > offLimit {
+            wrongSince = nil
+            wrongWay = false
+        }
         if !isDetour {
-            if m.off > offLimit && !free && speed > 1 {
+            if wrongWay {
+                // コースを逆向きに走っている: 外れたのと同じに扱う(戻る道は今の向きから Apple の経路で探す)
+                onSince = nil
+                if !offRoute {
+                    offRoute = true
+                    out.append("コースと逆の向きに進んでいます")
+                }
+            } else if m.off > offLimit && !free && speed > 1 {
                 onSince = nil
                 if offSince == nil { offSince = time }
                 if !offRoute, let s = offSince, time - s >= 5 {
                     offRoute = true
                     out.append("コースから外れました")
                 }
-            } else if m.off < 30 + min(hAcc, 30) {
+            } else if m.off < 30 + min(hAcc, 30) && !(m.against && h != nil) {
                 offSince = nil
                 if onSince == nil { onSince = time }
                 if offRoute, let s = onSince, time - s >= 3 {
@@ -362,6 +405,14 @@ final class NaviEngine {
         }
         // 外れているあいだは位置を進めない(戻ったところから続ける)。ただし大きく先へ進んだ所で戻ったときはそこから
         if offRoute { return out }
+        // 線を逆向きに走っているあいだ(決まる前の 6 秒も)は、位置も案内も進めない(手順の左右が逆になる。
+        // Apple の経路なら Navigator が今の向きで頼み直す)
+        if wrongWay || (m.against && h != nil && !free) {
+            // 位置は来ているので、トンネルのときのように進んだとみなして案内しない
+            lastFix = time
+            lastSpeed = 0
+            return out
+        }
         startAt = min(startAt ?? m.at, m.at)
         progress = m.at
         lastFix = time
@@ -373,7 +424,7 @@ final class NaviEngine {
 
     /// 1 秒ごとに呼ぶ。トンネルなどで位置が来ないあいだは、最後の速さで進んだとみなして案内を続ける(最大 5km)
     func tick(time: Double) -> [String] {
-        guard !offRoute, !arrived, let f = lastFix, time - f > 3, lastSpeed > 5 else { return [] }
+        guard !offRoute, !wrongWay, !arrived, let f = lastFix, time - f > 3, lastSpeed > 5 else { return [] }
         let p = lastProgressAtFix + min(5000, lastSpeed * (time - f))
         if p <= (progress ?? 0) { return [] }
         progress = min(p, line.length)
