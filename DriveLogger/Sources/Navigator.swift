@@ -264,8 +264,10 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
             // Apple の経路で案内しているあいだは、コースの案内は「戻りました」「到着」だけ言う
             says = says.filter { $0.contains("戻りました") || $0.contains("到着") } + ds
             checkDetourEnd()
-            // Apple の経路からも外れたら、頼み直す
-            if detour != nil, d.offDistance > 80, Date().timeIntervalSince(lastRequest) > 30, let k = detourKind {
+            // Apple の経路からも外れたら、頼み直す。経路を逆向きに走っている(止まっていたときに頼んだ経路が今の向きと逆、
+            // 温泉などに寄って来た道を引き返した)ときも、今の向きで頼み直す(そのままだと右左が逆の案内になる)
+            if detour != nil, let k = detourKind,
+               (d.offDistance > 80 && Date().timeIntervalSince(lastRequest) > 30) || (d.wrongWay && Date().timeIntervalSince(lastRequest) > 15) {
                 requestDetour(k)
             }
         } else {
@@ -411,7 +413,10 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
                 case .free: intro = "ここからの一般道は、アップルの経路で案内します"
                 case .toStart(let at): intro = at > 0 ? "コースまでの道を、アップルの経路で案内します" : "スタート地点までの道を、アップルの経路で案内します"
                 }
-                if let s = line.steps.first(where: { $0.kind != "arrive" }) {
+                // どの経路も今の向きと逆(Uターンが要る)なら、そう言う(Apple の手順は経路の向きで右左を言うため)
+                if let h = heading, let b = Navigator.startBearing(route), abs(angleDiff(b, h)) > 120 {
+                    intro += "。いまと逆の向きの道です。安全な所でUターンしてください"
+                } else if let s = line.steps.first(where: { $0.kind != "arrive" }) {
                     intro += "。\(NaviSpeech.distance(max(0, s.at)))先、\(s.text)"
                 }
                 self.say([intro])
@@ -444,19 +449,30 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
     static func pick(_ routes: [MKRoute], heading: Double?) -> MKRoute? {
         guard let first = routes.first else { return nil }
         guard let h = heading, routes.count > 1 else { return first }
-        func startBearing(_ r: MKRoute) -> Double? {
-            let n = r.polyline.pointCount
-            let mp = r.polyline.points()
-            guard n >= 2 else { return nil }
-            let a = GeoPoint(lat: mp[0].coordinate.latitude, lon: mp[0].coordinate.longitude)
-            for k in 1..<n {
-                let b = GeoPoint(lat: mp[k].coordinate.latitude, lon: mp[k].coordinate.longitude)
-                if geoDistance(a, b) >= 80 || k == n - 1 { return geoBearing(a, b) }
-            }
-            return nil
-        }
         let ok = routes.filter { r in startBearing(r).map { abs(angleDiff($0, h)) < 90 } ?? false }
         return ok.first ?? first
+    }
+
+    /// Apple の経路の走り出し(最初の 80m)の向き
+    static func startBearing(_ r: MKRoute) -> Double? {
+        let n = r.polyline.pointCount
+        let mp = r.polyline.points()
+        guard n >= 2 else { return nil }
+        let a = GeoPoint(lat: mp[0].coordinate.latitude, lon: mp[0].coordinate.longitude)
+        for k in 1..<n {
+            let b = GeoPoint(lat: mp[k].coordinate.latitude, lon: mp[k].coordinate.longitude)
+            if geoDistance(a, b) >= 80 || k == n - 1 { return geoBearing(a, b) }
+        }
+        return nil
+    }
+
+    /// Apple の手順の文から曲がる向き(右がプラス)。「右側の車線を使って左折」のような文は、車線の「右側/左側」を除いて、先に出る方を使う
+    static func appleAngle(_ text: String) -> Double {
+        let t = text.replacingOccurrences(of: "右側", with: "").replacingOccurrences(of: "左側", with: "")
+        let r = t.range(of: "右")?.lowerBound
+        let l = t.range(of: "左")?.lowerBound
+        if let r, let l { return r < l ? 90 : -90 }
+        return r != nil ? 90 : l != nil ? -90 : 0
     }
 
     /// Apple の経路を、案内する線にする(手順の文は日本語の「右折して…」など)
@@ -474,7 +490,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         for s in route.steps {
             let text = s.instructions.trimmingCharacters(in: .whitespacesAndNewlines)
             if !text.isEmpty && at > 0 {
-                let angle: Double = text.contains("右") ? 90 : text.contains("左") ? -90 : 0
+                let angle = Navigator.appleAngle(text)
                 steps.append(NaviLine.Step(at: at, kind: "apple", angle: angle, text: text, road: s.notice ?? ""))
             }
             at += s.distance
@@ -513,9 +529,12 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         if engine.arrived {
             b.icon = "flag.checkered"
             b.text = "目的地に着きました"
+        } else if let d = detour, d.wrongWay {
+            b.icon = "arrow.uturn.down"
+            b.text = requesting ? "戻る道を探しています" : "道と逆の向きに進んでいます"
         } else if b.offRoute {
             b.icon = "exclamationmark.triangle.fill"
-            b.text = requesting ? "戻る道を探しています" : "コースから外れています"
+            b.text = requesting ? "戻る道を探しています" : engine.wrongWay ? "コースと逆の向きに進んでいます" : "コースから外れています"
             b.distance = NaviSpeech.label(engine.offDistance)
         } else if let at = joinAt, detour == nil {
             b.icon = "flag.fill"
