@@ -9,6 +9,13 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section {
+                    NavigationLink(value: HelpIndex()) {
+                        Label("使い方とヘルプ", systemImage: "questionmark.circle")
+                    }
+                } footer: {
+                    Text("音の意味、記録・移動手段・運転評価・同乗・ナビなどの仕様をまとめています")
+                }
+                Section {
                     TextField("http://192.168.11.123:8080", text: $settings.serverURL)
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
@@ -91,6 +98,7 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("設定")
+            .helpDestinations()
         }
     }
 
