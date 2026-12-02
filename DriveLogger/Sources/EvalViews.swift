@@ -8,9 +8,15 @@ enum EvalStyle {
         score >= 80 ? .green : score >= 60 ? .yellow : .orange
     }
 
+    /// ★1〜5 を「★★★☆☆」の形に
+    static func stars(_ n: Int) -> String {
+        let k = max(0, min(5, n))
+        return String(repeating: "★", count: k) + String(repeating: "☆", count: 5 - k)
+    }
+
     /// 項目ごとの、点数を上げるためのひとこと
     static let tips: [String: String] = [
-        "sick": "加速もブレーキも、ゆっくり踏んでゆっくり戻す",
+        "sick": "加速もブレーキもゆっくり踏んで戻す。山道ではカーブの横Gを 0.2G 以内に",
         "jerk": "ペダルとハンドルを急に動かさない",
         "harsh": "早めに気づいて早めに減速し、急な操作を減らす",
         "stop": "止まる直前にブレーキを少しゆるめる(カックンを防ぐ)",
@@ -123,6 +129,10 @@ struct EvalSummary: View {
                 Label("\(worst.name): \(tip)", systemImage: "lightbulb")
                     .font(.footnote).foregroundStyle(.secondary)
             }
+            if let road = eval.road {
+                Label("道の酔いやすさ \(EvalStyle.stars(road.stars))(道の曲がりによる揺れ。点数には入れていません)", systemImage: "road.lanes")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
             if eval.mount == "hand" {
                 let r = eval.usableRatio ?? 0
                 Label(String(format: "手持ちで記録(参考値)・採点に使えた時間 %.0f%%", r * 100), systemImage: "hand.raised")
@@ -157,6 +167,11 @@ struct EvalSection: View {
                 EvalSummary(eval: eval).padding(.vertical, 4)
                 ForEach(eval.items, id: \.key) { item in
                     LabeledContent(item.name, value: EvalStyle.value(item))
+                }
+                if let road = eval.road {
+                    LabeledContent("道の酔いやすさ", value: String(format: "%@ %.2f m/s²", EvalStyle.stars(road.stars), road.sick))
+                    LabeledContent("差し引く前の揺れ", value: String(format: "%.2f m/s²", road.sickRaw))
+                    LabeledContent("道の曲がり", value: String(format: "%.0f 度/km", road.curvDegKm))
                 }
             }
             if let segs = eval.segments, !segs.isEmpty {
