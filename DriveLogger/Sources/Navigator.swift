@@ -625,6 +625,12 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         say(["この大きさで案内します"], force: true)
     }
 
+    /// ヘルプの「試しに聞く」から呼ぶ(「声を出さない」でも話す)
+    func sayPreview(_ text: String) {
+        queue.async { self.synth.stopSpeaking(at: .immediate) }
+        say([text], force: true)
+    }
+
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
         restoreAudio()
     }
