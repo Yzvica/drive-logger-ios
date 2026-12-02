@@ -37,11 +37,28 @@ struct EvalEvent: Codable, Hashable {
     }
 }
 
+/// 道の酔いやすさ(山道の補正)。走った道をていねいな速度で走り直した場合の揺れ。総合点には入れない
+struct EvalRoad: Codable, Hashable {
+    /// 道の分(m/s^2)。酔いやすさの項目は √(実測² − これ²) で採点する
+    var sick: Double
+    /// 差し引く前の実測(m/s^2)
+    var sickRaw: Double
+    /// ★1〜5
+    var stars: Int
+    /// 1 km あたりの曲がり(度/km)
+    var curvDegKm: Double
+
+    enum CodingKeys: String, CodingKey {
+        case sick, stars
+        case sickRaw = "sick_raw", curvDegKm = "curv_deg_km"
+    }
+}
+
 /// evaluation.json と同じ形
 struct Evaluation: Codable, Hashable {
     /// 採点の基準の版。基準(DriveEval の数値)を変えたら 1 増やす。
     /// 端末に残っている前の版の evaluation.json は、開いたときに LogStore が計算し直す
-    static let currentVersion = 3
+    static let currentVersion = 4
     var version: Int = Evaluation.currentVersion
     var score: Double
     var items: [EvalItem]
@@ -59,9 +76,11 @@ struct Evaluation: Codable, Hashable {
     var segments: [EvalSegment]? = nil
     /// 種類("curve" / "stop" / "start")ごとの回数と平均点
     var segmentStats: [String: EvalSegStat]? = nil
+    /// 道の酔いやすさ。版 3 までの evaluation.json には無い
+    var road: EvalRoad? = nil
 
     enum CodingKeys: String, CodingKey {
-        case version, score, items, stops, events, source, mount, segments
+        case version, score, items, stops, events, source, mount, segments, road
         case movingS = "moving_s", axesQuality = "axes_quality", usableRatio = "usable_ratio"
         case segmentStats = "segment_stats"
     }
@@ -87,7 +106,7 @@ enum DriveEval {
 
     // 項目: (キー, 名前, 100点の値, 0点の値, 重み)。値が小さいほど良い
     static let items: [(key: String, name: String, good: Double, bad: Double, weight: Double)] = [
-        ("sick", "酔いやすさ", 0.15, 0.8, 0.30),      // m/s^2(走行中の 0.1〜0.5Hz の揺れの実効値)
+        ("sick", "酔いやすさ", 0.15, 0.8, 0.30),      // m/s^2(走行中の 0.1〜0.5Hz の揺れの実効値から、道の分を差し引いた値。roadSick を参照)
         ("jerk", "躍度", 1.0, 4.0, 0.20),             // m/s^3(走行中の上位5%)
         ("harsh", "急な操作", 0.0, 5.0, 0.20),        // 回 / 10分
         ("stop", "止まり際", 0.5, 4.0, 0.15),         // m/s^3(停止直前1秒の躍度の最大、停止ごとの平均)
@@ -102,6 +121,15 @@ enum DriveEval {
     static let harshMergeS = 1.0
     static let stopEventJerk = 2.5
     static let curveG = 0.15
+
+    // 道の酔いやすさ(山道の補正。drive_eval.py の ROAD_* と同じ)。
+    // 同じ道を「カーブの横G roadLatG 以下・加速 roadAccG・減速 roadDecG 以下・直線は roadPaceS 秒平均のペース」で走った場合の揺れ
+    static let roadLatG = 0.15
+    static let roadAccG = 0.08
+    static let roadDecG = 0.10
+    static let roadPaceS = 30.0
+    static let roadMinMs = 3.0   // 曲がりは 横G ÷ 速度² で求める。これより遅い所は 0
+    static let roadStarsAt = [0.2, 0.3, 0.4, 0.5]
 
     // 停止の判定(drivelog2gbowl.py と同じ)
     static let stopMaxKmh = 4.0
@@ -587,7 +615,10 @@ enum DriveEval {
         var energy = 0.0
         for i in 0..<n where moving[i] { energy += blon[i] * blon[i] + blat[i] * blat[i] }
         energy /= hz
-        let sick = tMoving > 0 ? (energy / tMoving).squareRoot() : 0
+        let sickRaw = tMoving > 0 ? (energy / tMoving).squareRoot() : 0
+        let kmhs = rows.map(\.kmh)
+        let road = roadSick(kmh: kmhs, slat: slat)
+        let sick = max(0, sickRaw * sickRaw - road * road).squareRoot()
 
         // 2. 躍度
         let jerk = pct((0..<n).filter { use[$0] }.map { jmag[$0] }, 0.95) ?? 0
@@ -653,9 +684,75 @@ enum DriveEval {
             .map { $0.element }
         let segs = SegmentEval.segments(rows: rows, t0: t0Unix, slon: slon, slat: slat, jlon: jlon, jmag: jmag,
                                         moving: moving, ok: ok)
+        let dist = kmhs.reduce(0, +) / 3.6 / hz
+        var turn = 0.0
+        for i in 0..<n where moving[i] { turn += abs(slat[i]) / max(kmhs[i] / 3.6, roadMinMs) }
+        turn /= hz
+        let roadInfo = EvalRoad(sick: round(road, 3), sickRaw: round(sickRaw, 3), stars: roadStars(road),
+                                curvDegKm: dist > 100 ? round(turn * 180 / Double.pi / (dist / 1000), 1) : 0)
         return Evaluation(score: round(total, 1), items: out, movingS: round(tMoving, 1), stops: stopVals.count, events: events,
-                          segments: segs, segmentStats: SegmentEval.stats(segs))
+                          segments: segs, segmentStats: SegmentEval.stats(segs), road: roadInfo)
     }
+
+    /// 道の酔いやすさ(m/s^2)。走った道を、ていねいな速度で走り直した場合の 0.1〜0.5 Hz の揺れの実効値(drive_eval.road_sick と同じ)。
+    /// kmh は 10 Hz の速度、slat はならした左右の加速度(m/s^2)。曲がり = slat ÷ 速度² を道の形とみなす
+    static func roadSick(kmh: [Double], slat: [Double]) -> Double {
+        let n = kmh.count
+        guard n >= 2 else { return 0 }
+        let hz = Double(HZ)
+        let v = kmh.map { $0 / 3.6 }
+        let kap = smooth((0..<n).map { v[$0] > roadMinMs ? slat[$0] / (v[$0] * v[$0]) : 0 }, HZ / 2)
+        let pace = smooth(v, Int(roadPaceS * hz / 2))
+        let latG = roadLatG * G0, acc = roadAccG * G0, dec = roadDecG * G0
+        let ds = v.map { $0 / hz }
+        var vr = [Double](repeating: 0, count: n)
+        for i in 0..<n {
+            let p = v[i] <= 0.5 ? 0 : min(pace[i], v[i] + 3)
+            let k = abs(kap[i])
+            vr[i] = k > 1e-9 ? min(p, (latG / k).squareRoot()) : p
+        }
+        for i in 1..<n { vr[i] = min(vr[i], (vr[i - 1] * vr[i - 1] + 2 * acc * ds[i]).squareRoot()) }  // 加速の上限
+        for i in stride(from: n - 2, through: 0, by: -1) {  // 減速の上限
+            vr[i] = min(vr[i], (vr[i + 1] * vr[i + 1] + 2 * dec * ds[i + 1]).squareRoot())
+        }
+        // 走り直した時刻(遅く走れば時間がのびる。止まっていた所はそのままの長さ)
+        var tt = [Double](repeating: 0, count: n)
+        var t = 0.0
+        for i in 0..<n {
+            t += v[i] > 0.5 && vr[i] > 0.5 ? ds[i] / vr[i] : 1 / hz
+            tt[i] = t
+        }
+        // 10 Hz に並べ直す
+        let m = Int((tt[n - 1] - tt[0]) * hz) + 1
+        var gv = [Double](), gk = [Double]()
+        gv.reserveCapacity(m); gk.reserveCapacity(m)
+        var j = 0
+        for q in 0..<m {
+            let x = tt[0] + Double(q) / hz
+            while j < n - 2 && tt[j + 1] < x { j += 1 }
+            var r = tt[j + 1] > tt[j] ? (x - tt[j]) / (tt[j + 1] - tt[j]) : 0
+            r = min(1, max(0, r))
+            gv.append(vr[j] + (vr[j + 1] - vr[j]) * r)
+            gk.append(kap[j] + (kap[j + 1] - kap[j]) * r)
+        }
+        let lat = zip(gv, gk).map { $0 * $0 * $1 }
+        let sv = smooth(gv, 2)
+        let lon: [Double] = (0..<m).map { q in
+            guard m > 1 else { return 0 }
+            let lo = max(0, q - 1), hi = min(m - 1, q + 1)
+            return (sv[hi] - sv[lo]) * hz / Double(hi - lo)
+        }
+        let blat = bandpass(lat), blon = bandpass(lon)
+        var e = 0.0, cnt = 0
+        for q in 0..<m where gv[q] * 3.6 > movingKmh {
+            e += blat[q] * blat[q] + blon[q] * blon[q]
+            cnt += 1
+        }
+        return cnt > 0 ? (e / Double(cnt)).squareRoot() : 0
+    }
+
+    /// 道の酔いやすさの ★(1〜5)
+    static func roadStars(_ road: Double) -> Int { 1 + roadStarsAt.filter { road >= $0 }.count }
 
     static func event(_ kind: String, _ rows: [Row], _ t0: Double, _ start: Int, _ end: Int, _ k: Int,
                       _ value: Double, _ unit: String) -> EvalEvent {

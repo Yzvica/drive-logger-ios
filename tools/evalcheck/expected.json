@@ -1,12 +1,12 @@
 {
- "version": 3,
- "score": 42.9,
+ "version": 4,
+ "score": 45.2,
  "items": [
   {
    "key": "sick",
    "name": "酔いやすさ",
-   "value": 0.542,
-   "score": 39.7,
+   "value": 0.494,
+   "score": 47.1,
    "weight": 0.3,
    "good": 0.15,
    "bad": 0.8
@@ -48,6 +48,12 @@
    "bad": 4.0
   }
  ],
+ "road": {
+  "sick": 0.223,
+  "sick_raw": 0.542,
+  "stars": 2,
+  "curv_deg_km": 117.8
+ },
  "moving_s": 197.1,
  "stops": 3,
  "events": [

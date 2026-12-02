@@ -24,6 +24,11 @@ for (g, w) in zip(got.items, want.items) {
     check("\(w.name) の値", g.value, w.value, max(0.002, abs(w.value) * 0.005))
     check("\(w.name) の点数", g.score, w.score, 0.3)
 }
+// 道の酔いやすさ(山道の補正)
+check("道の酔いやすさ", got.road?.sick ?? -1, want.road?.sick ?? -1, max(0.002, (want.road?.sick ?? 0) * 0.005))
+check("差し引く前の揺れ", got.road?.sickRaw ?? -1, want.road?.sickRaw ?? -1, max(0.002, (want.road?.sickRaw ?? 0) * 0.005))
+check("道の ★", Double(got.road?.stars ?? -1), Double(want.road?.stars ?? -1), 0)
+check("道の曲がり", got.road?.curvDegKm ?? -1, want.road?.curvDegKm ?? -1, max(0.2, (want.road?.curvDegKm ?? 0) * 0.005))
 check("出来事の件数", Double(got.events.count), Double(want.events.count), 0)
 for (g, w) in zip(got.events, want.events) {
     let ok = g.kind == w.kind && abs(g.tUnix - w.tUnix) <= 0.11 && abs(g.value - w.value) <= 0.005
