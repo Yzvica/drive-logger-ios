@@ -684,7 +684,7 @@ enum DriveEval {
             .map { $0.element }
         let segs = SegmentEval.segments(rows: rows, t0: t0Unix, slon: slon, slat: slat, jlon: jlon, jmag: jmag,
                                         moving: moving, ok: ok)
-        let dist = kmhs.reduce(0, +) / 3.6 / hz
+        let dist = kmhs.reduce(0) { $0 + max(0, $1) } / 3.6 / hz
         var turn = 0.0
         for i in 0..<n where moving[i] { turn += abs(slat[i]) / max(kmhs[i] / 3.6, roadMinMs) }
         turn /= hz
@@ -700,7 +700,7 @@ enum DriveEval {
         let n = kmh.count
         guard n >= 2 else { return 0 }
         let hz = Double(HZ)
-        let v = kmh.map { $0 / 3.6 }
+        let v = kmh.map { max(0, $0) / 3.6 }  // 速度が負(GPS が速度を出せないときの -1)なら止まっているのと同じに扱う
         let kap = smooth((0..<n).map { v[$0] > roadMinMs ? slat[$0] / (v[$0] * v[$0]) : 0 }, HZ / 2)
         let pace = smooth(v, Int(roadPaceS * hz / 2))
         let latG = roadLatG * G0, acc = roadAccG * G0, dec = roadDecG * G0
