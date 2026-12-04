@@ -174,6 +174,25 @@ struct EvalSection: View {
                     LabeledContent("道の曲がり", value: String(format: "%.0f 度/km", road.curvDegKm))
                 }
             }
+            if let secs = eval.road?.sections, secs.count > 1 {
+                Section {
+                    ForEach(Array(secs.enumerated()), id: \.offset) { _, x in
+                        LabeledContent {
+                            Text(String(format: "%@ 酔いやすさ %.0f 点", EvalStyle.stars(x.stars), x.score)).monospacedDigit()
+                        } label: {
+                            VStack(alignment: .leading) {
+                                Text(String(format: "%.1f〜%.1f km", x.fromKm, x.fromKm + x.distM / 1000))
+                                Text(String(format: "道の分 %.2f・実測 %.2f m/s²", x.road, x.sickRaw))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                } header: {
+                    Text("場所ごとの道の酔いやすさ")
+                } footer: {
+                    Text("約 1 km ごとに、道の曲がりによる揺れ(★)を差し引いて酔いやすさを採点しています。地図のログ詳細でも色分けして見られます")
+                }
+            }
             if let segs = eval.segments, !segs.isEmpty {
                 SegmentSection(id: id, eval: eval, segments: segs)
             }
