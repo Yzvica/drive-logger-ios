@@ -29,6 +29,18 @@ check("道の酔いやすさ", got.road?.sick ?? -1, want.road?.sick ?? -1, max(
 check("差し引く前の揺れ", got.road?.sickRaw ?? -1, want.road?.sickRaw ?? -1, max(0.002, (want.road?.sickRaw ?? 0) * 0.005))
 check("道の ★", Double(got.road?.stars ?? -1), Double(want.road?.stars ?? -1), 0)
 check("道の曲がり", got.road?.curvDegKm ?? -1, want.road?.curvDegKm ?? -1, max(0.2, (want.road?.curvDegKm ?? 0) * 0.005))
+// 場所ごとの道の分(約 1 km ごとの区間)
+let gr = got.road?.sections ?? [], wr = want.road?.sections ?? []
+check("道の区間の数", Double(gr.count), Double(wr.count), 0)
+for (g, w) in zip(gr, wr) {
+    let tol = { (b: Double) in max(0.002, abs(b) * 0.005) }
+    let ok = abs(g.startUnix - w.startUnix) <= 0.11 && abs(g.endUnix - w.endUnix) <= 0.11 &&
+        abs(g.sickRaw - w.sickRaw) <= tol(w.sickRaw) && abs(g.road - w.road) <= tol(w.road) &&
+        abs(g.sick - w.sick) <= tol(w.sick) && abs(g.score - w.score) <= 0.3 && g.stars == w.stars &&
+        abs(g.distM - w.distM) <= 1 && abs(g.coords.count - w.coords.count) <= 1
+    print("\(ok ? "OK" : "NG") 道の区間 \(w.fromKm) km: Swift 実測 \(g.sickRaw) 道 \(g.road) 差 \(g.sick) ★\(g.stars) / Python 実測 \(w.sickRaw) 道 \(w.road) 差 \(w.sick) ★\(w.stars)")
+    if !ok { failed = true }
+}
 check("出来事の件数", Double(got.events.count), Double(want.events.count), 0)
 for (g, w) in zip(got.events, want.events) {
     let ok = g.kind == w.kind && abs(g.tUnix - w.tUnix) <= 0.11 && abs(g.value - w.value) <= 0.005
