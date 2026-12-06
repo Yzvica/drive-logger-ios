@@ -36,7 +36,7 @@ struct NaviCourseList: View {
                                     .foregroundStyle(.blue)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(g.name).font(.headline).foregroundStyle(.primary)
-                                    Text("\(NaviSpeech.label(g.length))・案内 \(g.man.count) か所\(NaviCourseList.date(g.savedAt))")
+                                    Text("\(NaviSpeech.label(g.length))\(g.total.map { "・約\(NaviSpeech.durationLabel($0))" } ?? "")・案内 \(g.man.count) か所\(NaviCourseList.date(g.savedAt))")
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                                 Spacer()
@@ -57,7 +57,7 @@ struct NaviCourseList: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(c.name)
                                 if let g = c.guide {
-                                    Text("\(NaviSpeech.label(g.length))・案内 \(g.maneuvers) か所\(NaviCourseList.date(c.savedAt))")
+                                    Text("\(NaviSpeech.label(g.length))\(g.total.map { "・約\(NaviSpeech.durationLabel($0))" } ?? "")・案内 \(g.maneuvers) か所\(NaviCourseList.date(c.savedAt))")
                                         .font(.caption).foregroundStyle(.secondary)
                                 } else {
                                     Text("案内のデータなし(地図で道筋を出してから保存し直してください)")
@@ -147,7 +147,8 @@ struct NaviRunView: View {
 
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("残り \(b.remaining)").font(.headline).monospacedDigit()
+                    Text(b.remainingTime.isEmpty ? "残り \(b.remaining)" : "残り \(b.remaining)・\(b.remainingTime)")
+                        .font(.headline).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
                     if !b.via.isEmpty {
                         Text(b.via).font(.subheadline.bold()).monospacedDigit().foregroundStyle(.orange).lineLimit(1).minimumScaleFactor(0.8)
                     }

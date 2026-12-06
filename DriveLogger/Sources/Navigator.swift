@@ -14,6 +14,8 @@ final class NaviStore: ObservableObject {
         struct GuideMeta: Decodable {
             var length: Double
             var maneuvers: Int
+            /// 所要時間(秒。地図で出発日時から見積もったもの)。古いコースには無い
+            var total: Double?
         }
         struct Point: Decodable {
             var lon: Double
@@ -132,8 +134,10 @@ struct NaviBanner: Equatable {
     var text = "現在地を探しています"
     var road = ""
     var remaining = ""
+    /// 目的地までの時間と着く時刻(「2時間10分・14:35着」)
+    var remainingTime = ""
     var current = ""
-    /// 次の経由地までの距離(「経由地 2/5 まで 12.3 km」。経由地が無ければ空)
+    /// 次の経由地までの距離と時間(「経由地 2/5 まで 12.3 km・25分(13:10着)」。経由地が無ければ空)
     var via = ""
     var offRoute = false
     var detour = false
@@ -178,6 +182,8 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
     private var engine: NaviEngine?
     private var detour: NaviEngine?
     private var detourKind: DetourKind?
+    /// Apple の経路で行く先(コースの距離 m)。残りの時間を「経路の残り + そこからのコースの時間」で出す
+    private var detourTargetAt: Double?
     private var requesting = false
     private var lastRequest = Date.distantPast
     /// Apple の経路を頼んだ一般道の区間(始めの距離)
@@ -211,6 +217,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         detour = nil
         detourKind = nil
         detourLine = nil
+        detourTargetAt = nil
         freeRequested = []
         toStartFailSaid = false
         aheadFrom = nil
@@ -218,7 +225,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         spoke = false
         address = ""
         geocodedAt = nil
-        banner = NaviBanner(remaining: NaviSpeech.label(line.length))
+        banner = NaviBanner(remaining: NaviSpeech.label(line.length), remainingTime: NaviSpeech.durationLabel(line.totalTime))
         active = true
         if manager.authorizationStatus == .notDetermined { manager.requestWhenInUseAuthorization() }
         manager.allowsBackgroundLocationUpdates = true
@@ -240,6 +247,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         detour = nil
         detourKind = nil
         detourLine = nil
+        detourTargetAt = nil
         course = nil
         ahead = []
         aheadFrom = nil
@@ -362,22 +370,24 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
             detour = nil
             detourKind = nil
             detourLine = nil
+            detourTargetAt = nil
         }
     }
 
     private func requestDetour(_ kind: DetourKind) {
         guard let course, let engine, let loc = location else { return }
-        let target: GeoPoint
+        let targetAt: Double
         switch kind {
         case .back:
             // コースの先で、いま進んでいる向きの先にいちばん近い所へ戻る(後ろへ戻るとUターンになるため)。
             // 向きが分からないときは、外れる前にいた所の 300m 先
-            target = course.point(at: Navigator.backTarget(course, progress: engine.progress ?? 0, loc: loc))
+            targetAt = Navigator.backTarget(course, progress: engine.progress ?? 0, loc: loc)
         case .free(let f):
-            target = course.point(at: min(course.length, f.upperBound + 50))
+            targetAt = min(course.length, f.upperBound + 50)
         case .toStart(let at):
-            target = course.point(at: at)
+            targetAt = at
         }
+        let target = course.point(at: targetAt)
         requesting = true
         lastRequest = Date()
         let req = MKDirections.Request()
@@ -407,6 +417,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
                 self.detour = NaviEngine(line: line, isDetour: true)
                 self.detourKind = kind
                 self.detourLine = line
+                self.detourTargetAt = targetAt
                 var intro: String
                 switch kind {
                 case .back: intro = "コースに戻る道を案内します"
@@ -499,7 +510,14 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         let len = zip(pts, pts.dropFirst()).reduce(0.0) { $0 + geoDistance($1.0, $1.1) }
         steps.removeAll { $0.at >= len - 25 }
         steps.append(NaviLine.Step(at: len, kind: "arrive", angle: 0, text: "コースに戻る所", road: ""))
-        return NaviLine(pts: pts, steps: steps)
+        // 各点までの時間は、Apple の見積もり(expectedTravelTime)を道のりで配る
+        var times: [Double] = [0]
+        var d = 0.0
+        for k in pts.indices.dropFirst() {
+            d += geoDistance(pts[k - 1], pts[k])
+            times.append(len > 0 ? route.expectedTravelTime * d / len : 0)
+        }
+        return NaviLine(pts: pts, steps: steps, times: times)
     }
 
     // MARK: - 画面
@@ -511,11 +529,19 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         b.offRoute = engine.offRoute && detour == nil
         b.detour = detour != nil
         if let rem = engine.remaining { b.remaining = NaviSpeech.label(rem) }
+        // 目的地までの時間: コースの見積もり(地図で出発日時・自分の走行ログの速さから出したもの)の残り。
+        // Apple の経路で戻る・一般道を行く間は、その経路の残り + 戻る所からのコースの時間
+        var restTime: Double?
         if let p = engine.progress {
             b.current = course.road(at: p)
+            restTime = course.duration(from: p, to: course.length)
             if let v = course.nextVia(after: p) {
-                b.via = "経由地 \(v.index + 1)/\(course.via.count) まで \(NaviSpeech.label(v.at - p))"
+                let t = course.duration(from: p, to: v.at)
+                b.via = "経由地 \(v.index + 1)/\(course.via.count) まで \(NaviSpeech.label(v.at - p))・\(NaviSpeech.durationLabel(t))(\(NaviSpeech.arrivalLabel(t)))"
             }
+        }
+        if let d = detour, let to = detourTargetAt, let dp = d.progress {
+            restTime = d.line.duration(from: dp, to: d.line.length) + course.duration(from: to, to: course.length)
         }
         // コースに乗る前: スタート地点(またはコース)までの距離
         var joinAt: Double?
@@ -524,6 +550,10 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
             joinAt = at
             b.remaining = NaviSpeech.label(course.length - at)
             b.current = at > 0 ? "コースに乗ると案内を始めます" : "スタート地点から案内を始めます"
+            if detour == nil { restTime = course.duration(from: at, to: course.length) }
+        }
+        if let t = restTime, !engine.arrived {
+            b.remainingTime = "\(NaviSpeech.durationLabel(t))・\(NaviSpeech.arrivalLabel(t))"
         }
         updateAhead(from: joinAt ?? engine.progress)
         if engine.arrived {
