@@ -21,6 +21,18 @@ check("距離 300m", NaviSpeech.distance(310) == "300メートル", NaviSpeech.d
 check("距離 120m", NaviSpeech.distance(120) == "100メートル", NaviSpeech.distance(120))
 check("名前の重なり", NaviSpeech.clean("左折、神奈川県道40号神奈川県道40号横浜厚木線") == "左折、神奈川県道40号横浜厚木線" && NaviSpeech.clean("国道1号") == "国道1号", NaviSpeech.clean("左折、神奈川県道40号神奈川県道40号横浜厚木線"))
 check("角度の差", angleDiff(10, 350) == 20 && angleDiff(350, 10) == -20, "\(angleDiff(10, 350))")
+check("時間の書き方", NaviSpeech.durationLabel(35 * 60) == "35分" && NaviSpeech.durationLabel(125 * 60) == "2時間05分", NaviSpeech.durationLabel(125 * 60))
+do {
+    // 東へ 2km の線(1km ごとの点)。地図の見積もり(ts)があればそれを使い、無ければ道の種類の目安
+    let pts = (0...2).map { GeoPoint(lat: 35.0, lon: 139.0 + Double($0) * 1000 / (111_320 * cos(35.0 * .pi / 180))) }
+    let withTs = NaviLine(pts: pts, steps: [], times: [0, 60, 300])
+    check("地図の所要時間", withTs.timesFromMap && withTs.totalTime == 300 && abs(withTs.duration(from: 500, to: withTs.length) - 270) < 1, "\(withTs.duration(from: 500, to: withTs.length))")
+    let noTs = NaviLine(pts: pts, steps: [], exp: [0...1000])
+    let want = 1000 / (80 / 3.6) + 1000 / (38 / 3.6)
+    check("目安の所要時間", !noTs.timesFromMap && abs(noTs.totalTime - want) < 2, "\(noTs.totalTime)")
+    let bad = NaviLine(pts: pts, steps: [], times: [0, 60])
+    check("数の合わない所要時間は使わない", !bad.timesFromMap, "\(bad.times)")
+}
 
 /// 線から右へ side m ずらした点
 func offset(_ line: NaviLine, _ m: Double, _ side: Double) -> GeoPoint {
@@ -74,6 +86,9 @@ for name in ["exp", "free"] {
         continue
     }
     check("\(name) 長さ", abs(line.length - g.length) < g.length * 0.01, "\(Int(line.length)) m / 地図 \(Int(g.length)) m")
+    // 所要時間の見積もりが無い古いデータは、道の種類の目安(高速 80・下道 38km/h)。高速ありは約4時間、下道のみは9時間台
+    let hours = line.totalTime / 3600
+    check("\(name) 目安の所要時間", name.hasPrefix("exp") ? (3.5...4.8).contains(hours) : (8...11).contains(hours), String(format: "%.1f 時間 \(NaviSpeech.durationLabel(line.totalTime))", hours))
     let r = drive(line, v: 20)
     check("\(name) 到着", r.engine.arrived, r.said.last?.1 ?? "なし")
     check("\(name) 外れない", !r.said.contains { $0.1.contains("外れ") }, "\(r.said.count) 回読み上げ")

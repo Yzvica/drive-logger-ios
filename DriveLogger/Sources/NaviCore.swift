@@ -39,6 +39,10 @@ struct NaviGuideData: Codable {
     /// 経由地 [[緯度, 経度], ...](地図で置いた点のうち、出発と到着を除いたもの)。
     /// 案内のデータには無いので、アプリが受け取るときにコースの一覧の点から足す。前の版で受け取ったものは nil
     var via: [[Double]]? = nil
+    /// pts の各点に着くまでの秒数(地図が出発日時・自分の走行ログの速さ・休憩から見積もったもの)。古いデータは nil
+    var ts: [Double]? = nil
+    /// 全体の秒数。古いデータは nil
+    var total: Double? = nil
 }
 
 struct GeoPoint: Equatable {
@@ -89,10 +93,16 @@ struct NaviLine {
     let exp: [ClosedRange<Double>]
     /// 経由地の、線の最初からの距離(m。順番どおり)
     let via: [Double]
+    /// 各点に着くまでの秒数(acc と同じ数)。地図の見積もりが無ければ道の種類の目安(NaviLine.defaultTimes)
+    let times: [Double]
+    /// times が地図の見積もり(出発日時・自分の走行ログの速さ)か
+    let timesFromMap: Bool
 
     var length: Double { acc.last ?? 0 }
+    /// 全体の秒数
+    var totalTime: Double { times.last ?? 0 }
 
-    init(pts: [GeoPoint], steps: [Step], roads: [(at: Double, name: String)] = [], free: [ClosedRange<Double>] = [], exp: [ClosedRange<Double>] = [], via: [GeoPoint] = []) {
+    init(pts: [GeoPoint], steps: [Step], roads: [(at: Double, name: String)] = [], free: [ClosedRange<Double>] = [], exp: [ClosedRange<Double>] = [], via: [GeoPoint] = [], times: [Double]? = nil) {
         self.pts = pts
         var acc: [Double] = [0]
         for k in pts.indices.dropFirst() { acc.append(acc[k - 1] + geoDistance(pts[k - 1], pts[k])) }
@@ -102,7 +112,43 @@ struct NaviLine {
         self.free = free
         self.exp = exp
         self.via = NaviLine.place(via, pts: pts, acc: acc)
+        if let t = times, t.count == pts.count, zip(t, t.dropFirst()).allSatisfy({ $0.0 <= $0.1 }) {
+            self.times = t
+            timesFromMap = true
+        } else {
+            self.times = NaviLine.defaultTimes(acc: acc, free: free, exp: exp)
+            timesFromMap = false
+        }
     }
+
+    /// 地図の見積もりが無いときの秒数: 高速道路 80km/h・一般道(点線)25km/h・ほか 38km/h
+    static func defaultTimes(acc: [Double], free: [ClosedRange<Double>], exp: [ClosedRange<Double>]) -> [Double] {
+        var out: [Double] = [0]
+        for k in acc.indices.dropFirst() {
+            let mid = (acc[k - 1] + acc[k]) / 2
+            let kmh = exp.contains { $0.contains(mid) } ? 80.0 : free.contains { $0.contains(mid) } ? 25.0 : 38.0
+            out.append(out[k - 1] + (acc[k] - acc[k - 1]) / (kmh / 3.6))
+        }
+        return out
+    }
+
+    /// 線の最初から m の所に着くまでの秒数
+    func time(at m: Double) -> Double {
+        guard acc.count >= 2 else { return 0 }
+        if m <= 0 { return 0 }
+        if m >= length { return totalTime }
+        var lo = 0, hi = acc.count - 1
+        while hi - lo > 1 {
+            let mid = (lo + hi) / 2
+            if acc[mid] <= m { lo = mid } else { hi = mid }
+        }
+        let seg = acc[hi] - acc[lo]
+        let f = seg > 0 ? (m - acc[lo]) / seg : 0
+        return times[lo] + (times[hi] - times[lo]) * f
+    }
+
+    /// from m から to m までにかかる秒数
+    func duration(from: Double, to: Double) -> Double { max(0, time(at: to) - time(at: from)) }
 
     /// 経由地を線の上に置く(順番に、前の経由地より先でいちばん近い所)
     static func place(_ via: [GeoPoint], pts: [GeoPoint], acc: [Double]) -> [Double] {
@@ -153,7 +199,7 @@ struct NaviLine {
             list.compactMap { r -> ClosedRange<Double>? in r.count == 2 && at(r[0]) <= at(r[1]) ? at(r[0])...at(r[1]) : nil }
         }
         let via = (g.via ?? []).compactMap { v -> GeoPoint? in v.count == 2 ? GeoPoint(lat: v[0], lon: v[1]) : nil }
-        self.init(pts: pts, steps: steps, roads: g.roads.map { (at: at($0.i), name: NaviSpeech.clean($0.name)) }, free: ranges(g.free), exp: ranges(g.exp), via: via)
+        self.init(pts: pts, steps: steps, roads: g.roads.map { (at: at($0.i), name: NaviSpeech.clean($0.name)) }, free: ranges(g.free), exp: ranges(g.exp), via: via, times: g.ts)
     }
 
     /// 線の最初から m の位置
@@ -267,6 +313,23 @@ enum NaviSpeech {
     }
 
     /// 画面に出す距離
+    /// 秒を「2時間05分」「35分」にする
+    static func durationLabel(_ sec: Double) -> String {
+        let m = max(0, Int((sec / 60).rounded()))
+        if m < 60 { return "\(m)分" }
+        return String(format: "%ld時間%02ld分", m / 60, m % 60)
+    }
+
+    /// 今から sec 秒後の時刻(「14:35着」。日付が変われば「12/7 1:10着」)
+    static func arrivalLabel(_ sec: Double, now: Date = Date()) -> String {
+        let t = now.addingTimeInterval(sec)
+        let cal = Calendar.current
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ja_JP")
+        f.dateFormat = cal.isDate(t, inSameDayAs: now) ? "H:mm" : "M/d H:mm"
+        return f.string(from: t) + "着"
+    }
+
     static func label(_ m: Double) -> String {
         if m >= 1000 { return String(format: m >= 10_000 ? "%.0f km" : "%.1f km", m / 1000) }
         return "\(Int((m / 10).rounded() * 10)) m"
