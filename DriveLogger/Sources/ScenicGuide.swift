@@ -99,11 +99,16 @@ final class ScenicGuide: ObservableObject {
             // 周りのデータがそろっていなければ取りに行く(取り終えるまでは、あるぶんで計算する)
             let note = store.prepare(lat: lat, lon: lon, buildings: buildings)
             var hits: [ScenicCore.Hit] = []
-            if let h = heading {
+            let dark = ScenicCore.sunAltitude(t: loc.timestamp.timeIntervalSince1970, lat: lat, lon: lon) < ScenicCore.daylightSunAlt
+            if let h = heading, !dark {
                 let spots = store.spots(near: lat, lon: lon, buildings: buildings)
                 hits = ScenicCore.visibleSpots(store.sample, spots: spots, lat: lat, lon: lon, heading: h, mode: mode)
             }
-            DispatchQueue.main.async { self.apply(hits: hits, note: note, moving: heading != nil, at: loc, generation: gen) }
+            DispatchQueue.main.async {
+                self.apply(hits: hits, note: dark ? "暗いので案内を休んでいます(日の出のころから再開)" : note,
+                           moving: heading != nil && !dark, at: loc, generation: gen)
+                if dark { self.items = [] }
+            }
         }
     }
 
@@ -299,8 +304,12 @@ final class ScenicStore {
     func spots(near lat: Double, lon: Double, buildings: Bool) -> [ScenicCore.Spot] {
         var keys = Self.cells(lat: lat, lon: lon, km: Self.farKm, size: Self.peakCell).map { "p_\($0.0)_\($0.1)" }
         if buildings { keys += Self.cells(lat: lat, lon: lon, km: 16, size: Self.nearCell).map { "b_\($0.0)_\($0.1)" } }
-        lock.lock(); defer { lock.unlock() }
-        return keys.flatMap { spotCells[$0] ?? [] }
+        lock.lock()
+        let all = keys.flatMap { spotCells[$0] ?? [] }
+        lock.unlock()
+        // マスの境目で同じものが二重に入らないよう id でまとめ、同じ山の峰を1つにする
+        var seen = Set<String>()
+        return ScenicCore.mergePeaks(all.filter { seen.insert($0.id).inserted })
     }
 
     private func prepareSpots(lat: Double, lon: Double, buildings: Bool) -> String? {

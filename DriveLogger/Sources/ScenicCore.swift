@@ -34,14 +34,14 @@ enum ScenicCore {
         case "peak", "volcano": return KindInfo(label: "山", height: 0, maxKm: 150, minAngle: 0.1)
         case "castle": return KindInfo(label: "城", height: 25, maxKm: 15, minAngle: 0.15)
         case "pagoda": return KindInfo(label: "塔", height: 30, maxKm: 15, minAngle: 0.15)
-        case "temple": return KindInfo(label: "寺", height: 15, maxKm: 4, minAngle: 0.2)
-        case "shrine": return KindInfo(label: "神社", height: 12, maxKm: 3, minAngle: 0.2)
+        case "temple": return KindInfo(label: "寺", height: 15, maxKm: 1.2, minAngle: 0.5)
+        case "shrine": return KindInfo(label: "神社", height: 12, maxKm: 1, minAngle: 0.5)
         case "tower": return KindInfo(label: "塔", height: 50, maxKm: 80, minAngle: 0.1)
         case "dam": return KindInfo(label: "ダム", height: 40, maxKm: 10, minAngle: 0.15)
         case "bridge": return KindInfo(label: "橋", height: 30, maxKm: 6, minAngle: 0.15)
         case "lake": return KindInfo(label: "湖", height: 0, maxKm: 8, minAngle: 0)
         case "waterfall": return KindInfo(label: "滝", height: 30, maxKm: 4, minAngle: 0.15)
-        default: return KindInfo(label: "名所", height: 10, maxKm: 3, minAngle: 0.2)
+        default: return KindInfo(label: "名所", height: 10, maxKm: 2, minAngle: 0.3)
         }
     }
 
@@ -218,39 +218,85 @@ enum ScenicCore {
         return s.name
     }
 
+    // MARK: - 暗さ・峰のまとめ
+
+    /// 太陽の高度(度)。暗いと山は見えないので、案内は太陽が daylightSunAlt より上のときだけにする
+    static let daylightSunAlt = -4.0
+
+    static func sunAltitude(t: Double, lat: Double, lon: Double) -> Double {
+        let r = Double.pi / 180
+        let d = t / 86400 + 2440587.5 - 2451545.0
+        let g = (357.529 + 0.98560028 * d) * r
+        let q = 280.459 + 0.98564736 * d
+        let L = (q + 1.915 * sin(g) + 0.02 * sin(2 * g)) * r
+        let e = (23.439 - 0.00000036 * d) * r
+        let ra = atan2(cos(e) * sin(L), cos(L))
+        let dec = asin(sin(e) * sin(L))
+        let gmst = (18.697374558 + 24.06570982441908 * d).truncatingRemainder(dividingBy: 24)
+        let ha = (gmst * 15 + lon) * r - ra
+        return asin(sin(lat * r) * sin(dec) + cos(lat * r) * cos(dec) * cos(ha)) / r
+    }
+
+    /// 同じ山の峰(富士山の剣ヶ峰・白山岳…、鹿島槍ヶ岳 北峰など)を1つにまとめる。
+    /// radius 以内の峰は、Wikipedia があるもの → 名前が山・岳で終わるもの → 高いもの の順で1つ残し、標高は一番高い峰に合わせる
+    static func mergePeaks(_ spots: [Spot], radius: Double = 2500) -> [Spot] {
+        func rank(_ s: Spot) -> Double {
+            (s.wiki != nil ? 4 : 0) + (s.name.hasSuffix("山") || s.name.hasSuffix("岳") || s.name.hasSuffix("富士") ? 2 : 0) + (s.ele ?? 0) / 10000
+        }
+        let peaks = spots.filter { isPeak($0.kind) }.sorted { rank($0) > rank($1) }
+        var kept: [Spot] = []
+        for p in peaks {
+            if let i = kept.firstIndex(where: { dist($0.lat, $0.lon, p.lat, p.lon) < radius }) {
+                if (p.ele ?? 0) > (kept[i].ele ?? 0) { kept[i].ele = p.ele; kept[i].lat = p.lat; kept[i].lon = p.lon }
+                continue
+            }
+            kept.append(p)
+        }
+        return kept + spots.filter { !isPeak($0.kind) }
+    }
+
     // MARK: - 案内の順番
 
-    /// 見え始めたスポットを1つずつ案内する。案内の間は gap 秒あけ、同じスポットは repeatSec 秒たつまでもう一度言わない。
-    /// 見えなくなって forget 秒たったら「見えている」をやめる(次に見えたら改めて案内する)
+    /// 声の案内の順番(地図リポジトリの server/scenic.mjs の Announcer と同じ)
+    /// - 2回続けて(15秒あけて)見えたものだけ(一瞬だけ見えるものは言わない)
+    /// - 後ろ(進行方向から maxRel 度より後ろ)は言わない
+    /// - 今見えているものの点数の上位 top 個の中から、まだ言っていないものを1つ
+    /// - 案内の間は gap 秒あける。同じスポットは見えている間はもう言わず、見えなくなって forget 秒たち、
+    ///   前に言ってから repeatSec 秒たったら言い直す
     struct Announcer {
-        var gap: Double = 20
-        var repeatSec: Double = 600
+        var gap: Double = 60
+        var repeatSec: Double = 1200
         var forget: Double = 60
-        /// 1回の見える間に案内する数の上限(山並みで次々に言わないよう、点数の高いものから)
-        var maxPerTick = 1
+        var top = 3
+        var maxRel: Double = 120
         private(set) var lastSaid = -Double.infinity
         private(set) var saidAt: [String: Double] = [:]
         private(set) var seenAt: [String: Double] = [:]
+        private(set) var firstSeen: [String: Double] = [:]
 
         init() {}
 
         /// t 秒の時点で見えているもの(点数順)を渡すと、いま言うものを返す
         mutating func update(t: Double, hits: [Hit]) -> [Hit] {
-            for (id, last) in seenAt where t - last > forget { seenAt[id] = nil }
+            for (id, last) in seenAt where t - last > forget {
+                seenAt[id] = nil
+                firstSeen[id] = nil
+            }
             var fresh: [Hit] = []
-            for h in hits {
+            for (i, h) in hits.enumerated() {
                 let id = h.spot.id
-                let wasSeen = seenAt[id] != nil
+                let was = seenAt[id] != nil
                 seenAt[id] = t
-                if wasSeen && saidAt[id] != nil { continue }
-                if let s = saidAt[id], t - s < repeatSec { continue }
+                if firstSeen[id] == nil { firstSeen[id] = t }
+                if i >= top || abs(h.dir.rel) > maxRel { continue }
+                if t - (firstSeen[id] ?? t) < 10 { continue }
+                if let s = saidAt[id], was || t - s < repeatSec { continue }
                 fresh.append(h)
             }
-            guard t - lastSaid >= gap, !fresh.isEmpty else { return [] }
-            let out = Array(fresh.prefix(maxPerTick))
-            for h in out { saidAt[h.spot.id] = t }
+            guard t - lastSaid >= gap, let h = fresh.first else { return [] }
+            saidAt[h.spot.id] = t
             lastSaid = t
-            return out
+            return [h]
         }
     }
 }

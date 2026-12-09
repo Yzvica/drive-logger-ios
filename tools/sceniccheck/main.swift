@@ -69,19 +69,42 @@ do {
     if let p = by["p"] {
         check("案内の文", ScenicCore.speech(p) == "左 9時の方向に 常念岳、25キロ先", ScenicCore.speech(p))
     }
-    // 案内の順番: 最初の1回だけ言い、見え続けている間は言わない。20秒あける
+    // 案内の順番: 2回続けて見えたら1つずつ、60秒あける。見え続けている間はもう言わない
     var a = ScenicCore.Announcer()
     let first = a.update(t: 0, hits: v)
-    check("最初は点数の高い1つ", first.count == 1, first.map { $0.spot.name }.joined(separator: ","))
+    check("1回目に見えただけでは言わない", first.isEmpty, "\(first.count)")
     let second = a.update(t: 15, hits: v)
-    check("20秒たつまで次は言わない", second.isEmpty, "\(second.count)")
+    check("2回続けて見えたら点数の高い1つ", second.count == 1, second.map { $0.spot.name }.joined(separator: ","))
     let third = a.update(t: 30, hits: v)
-    check("次は2つ目", third.count == 1 && third[0].spot.id != first[0].spot.id, third.map { $0.spot.name }.joined(separator: ","))
-    let fourth = a.update(t: 60, hits: v)
-    check("見え続けているものはもう言わない", fourth.isEmpty, fourth.map { $0.spot.name }.joined(separator: ","))
-    _ = a.update(t: 700, hits: [])
-    let again = a.update(t: 800, hits: v)
-    check("見えなくなって10分たてばまた言う", again.count == 1, "\(again.count)")
+    check("60秒たつまで次は言わない", third.isEmpty, "\(third.count)")
+    let fourth = a.update(t: 75, hits: v)
+    check("次は2つ目", fourth.count == 1 && fourth[0].spot.id != second[0].spot.id, fourth.map { $0.spot.name }.joined(separator: ","))
+    let fifth = a.update(t: 140, hits: v)
+    check("見え続けているものはもう言わない", fifth.isEmpty, fifth.map { $0.spot.name }.joined(separator: ","))
+    // 後ろ(真後ろの向き)は言わない
+    var b = ScenicCore.Announcer()
+    let back = ScenicCore.visibleSpots(s, spots: spots, lat: 36.2, lon: 137.9, heading: 90, mode: "car").filter { $0.spot.id == "p" }
+    _ = b.update(t: 0, hits: back)
+    check("真後ろの山は言わない", b.update(t: 15, hits: back).isEmpty, back.first.map { $0.dir.side } ?? "なし")
+}
+
+// 暗さ(12/9 松本の日の入りは 16:33 ごろ)と峰のまとめ
+do {
+    func alt(_ h: Int, _ m: Int) -> Double {
+        var c = DateComponents(); c.year = 2026; c.month = 12; c.day = 9; c.hour = h; c.minute = m
+        var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(identifier: "Asia/Tokyo")!
+        return ScenicCore.sunAltitude(t: cal.date(from: c)!.timeIntervalSince1970, lat: 36.23, lon: 137.96)
+    }
+    check("15時は明るい", alt(15, 0) > 5, String(format: "%.1f", alt(15, 0)))
+    check("16:35 は日の入りごろ", abs(alt(16, 35)) < 1.5, String(format: "%.1f", alt(16, 35)))
+    check("18:30 は暗い", alt(18, 30) < -15, String(format: "%.1f", alt(18, 30)))
+    let m = ScenicCore.mergePeaks([
+        ScenicCore.Spot(id: "1", name: "剣ヶ峰", kind: "peak", lat: 35.3606, lon: 138.7274, ele: 3776, height: nil, wiki: "ja:剣ヶ峰"),
+        ScenicCore.Spot(id: "2", name: "富士山", kind: "peak", lat: 35.3628, lon: 138.731, ele: 3776, height: nil, wiki: "ja:富士山"),
+        ScenicCore.Spot(id: "3", name: "白山岳", kind: "peak", lat: 35.367, lon: 138.732, ele: 3756, height: nil, wiki: nil),
+        ScenicCore.Spot(id: "4", name: "宝永山", kind: "peak", lat: 35.3256, lon: 138.7139, ele: 2693, height: nil, wiki: "ja:宝永山"),
+    ])
+    check("富士山の峰は1つに", m.map { $0.name }.sorted() == ["宝永山", "富士山"], m.map { $0.name }.joined(separator: ","))
 }
 
 check("距離の言い方", ScenicCore.distanceText(25_300) == "25キロ" && ScenicCore.distanceText(3_840) == "3.8キロ" && ScenicCore.distanceText(640) == "600メートル", ScenicCore.distanceText(3_840))
