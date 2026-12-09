@@ -113,5 +113,7 @@ do {
     check("大きい山ほど有名さが上", ScenicCore.fame(m[0]) > 10 && ScenicCore.fame(ScenicCore.Spot(id: "t", name: "寺", kind: "temple", lat: 0, lon: 0, ele: nil, height: nil, wiki: "x")) < 1, "\(ScenicCore.fame(m[0]))")
 }
 
+check("同じ名前の山は記事名で", ScenicCore.spokenName(ScenicCore.Spot(id: "k", name: "駒ヶ岳", kind: "peak", lat: 0, lon: 0, ele: 2967, height: nil, wiki: "ja:甲斐駒ヶ岳")) == "甲斐駒ヶ岳"
+      && ScenicCore.spokenName(ScenicCore.Spot(id: "f", name: "富士山", kind: "peak", lat: 0, lon: 0, ele: 3776, height: nil, wiki: "ja:富士山")) == "富士山", "")
 check("距離の言い方", ScenicCore.distanceText(25_300) == "25キロ" && ScenicCore.distanceText(3_840) == "3.8キロ" && ScenicCore.distanceText(640) == "600メートル", ScenicCore.distanceText(3_840))
 exit(failed ? 1 : 0)

@@ -34,7 +34,7 @@ enum ScenicCore {
         case "peak", "volcano": return KindInfo(label: "山", height: 0, maxKm: 150, minAngle: 0.1)
         case "castle": return KindInfo(label: "城", height: 25, maxKm: 15, minAngle: 0.15)
         case "pagoda": return KindInfo(label: "塔", height: 30, maxKm: 15, minAngle: 0.15)
-        case "temple": return KindInfo(label: "寺", height: 15, maxKm: 0.8, minAngle: 0.5)
+        case "temple": return KindInfo(label: "寺", height: 15, maxKm: 1, minAngle: 0.5)
         case "shrine": return KindInfo(label: "神社", height: 12, maxKm: 1, minAngle: 0.5)
         case "tower": return KindInfo(label: "塔", height: 50, maxKm: 80, minAngle: 0.1)
         case "dam": return KindInfo(label: "ダム", height: 40, maxKm: 10, minAngle: 0.15)
@@ -222,15 +222,24 @@ enum ScenicCore {
         return "\(Int((d / 100).rounded()) * 100)メートル"
     }
 
+    /// 読み上げる名前。同じ名前の山が多い(駒ヶ岳など)ので、Wikipedia の記事名が名前を含んでいて長ければそちらを使う
+    /// (ja:甲斐駒ヶ岳 → 甲斐駒ヶ岳)
+    static func spokenName(_ s: Spot) -> String {
+        guard let w0 = s.wiki, w0.hasPrefix("ja:") else { return s.name }
+        var w = String(w0.dropFirst(3)).replacingOccurrences(of: "_", with: " ")
+        if let r = w.range(of: #"\s*\(.*\)$"#, options: .regularExpression) { w.removeSubrange(r) }
+        return w != s.name && w.contains(s.name) && w.count <= s.name.count + 4 ? w : s.name
+    }
+
     /// 案内の声(例: 「右前方 2時の方向に 常念岳、25キロ先」)
     static func speech(_ h: Hit) -> String {
-        "\(h.dir.side) \(h.dir.clock)時の方向に \(h.spot.name)、\(distanceText(h.d))先"
+        "\(h.dir.side) \(h.dir.clock)時の方向に \(spokenName(h.spot))、\(distanceText(h.d))先"
     }
 
     /// 画面の1行(例: 「常念岳 2857m」)
     static func title(_ s: Spot) -> String {
-        if isPeak(s.kind), let e = s.ele { return "\(s.name) \(Int(e.rounded()))m" }
-        return s.name
+        if isPeak(s.kind), let e = s.ele { return "\(spokenName(s)) \(Int(e.rounded()))m" }
+        return spokenName(s)
     }
 
     // MARK: - 暗さ・峰のまとめ
@@ -273,11 +282,11 @@ enum ScenicCore {
     /// 声の案内の順番(地図リポジトリの server/scenic.mjs の Announcer と同じ)
     /// - 3回続けて(15秒おきで30秒)見えたものだけ(一瞬だけ見えるものは言わない)
     /// - 後ろ(進行方向から maxRel 度より後ろ。4時・8時より後ろ)は言わない
-    /// - 今見えているものの点数の上位 top 個の中から、まだ言っていないものを1つ
-    /// - 案内の間は gap 秒あける。同じスポットは前に言ってから repeatSec 秒たつまで言わない
+    /// - 今見えているものの点数の上位 top 個(山)と、山以外の上位1個(寺社・城など。山に枠を取られないよう別に数える)から、まだ言っていないものを1つ
+    /// - 案内の間は gap 秒あける。同じスポットは前に言ってから repeatSec 秒(45分)たつまで言わない
     struct Announcer {
         var gap: Double = 60
-        var repeatSec: Double = 1200
+        var repeatSec: Double = 2700
         var forget: Double = 60
         var top = 3
         var maxRel: Double = 105
@@ -295,12 +304,17 @@ enum ScenicCore {
                 firstSeen[id] = nil
             }
             var fresh: [Hit] = []
-            for (i, h) in hits.enumerated() {
+            var nPeak = 0, nOther = 0
+            for h in hits {
                 let id = h.spot.id
+                let peak = isPeak(h.spot.kind)
+                let i = peak ? nPeak : nOther
+                if peak { nPeak += 1 } else { nOther += 1 }
+                let limit = peak ? top : 1
                 // 続けて見えているか(前の回 = 約15秒前にも見えていたか)
                 if let last = seenAt[id], t - last <= 25 {} else { firstSeen[id] = t }
                 seenAt[id] = t
-                if i >= top || abs(h.dir.rel) > maxRel { continue }
+                if i >= limit || abs(h.dir.rel) > maxRel { continue }
                 if t - (firstSeen[id] ?? t) < 25 { continue }
                 if let s = saidAt[id], t - s < repeatSec { continue }
                 fresh.append(h)
