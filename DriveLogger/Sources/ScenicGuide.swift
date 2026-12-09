@@ -84,11 +84,13 @@ final class ScenicGuide: ObservableObject {
     private func tick() {
         guard active, !busy, let loc = latest, Date().timeIntervalSince(loc.timestamp) < 30 else { return }
         // 止まっている(時速5km 未満)と向きが分からないので、動いているときだけ
+        // 遅いと向きがぶれるので、時速15km 以上のときだけ。向きは 100m ごとの目印の動きから(なければ GPS の course)
         let heading: Double?
-        if loc.speed > 1.4, loc.course >= 0 { heading = loc.course }
-        else if let p = prev, loc.speed < 0 || loc.speed > 1.4, loc.distance(from: p) > 80 {
+        if loc.speed >= 0 && loc.speed < 4 { heading = nil }
+        else if let p = prev, loc.distance(from: p) > 80 {
             heading = ScenicCore.bearing(p.coordinate.latitude, p.coordinate.longitude, loc.coordinate.latitude, loc.coordinate.longitude)
-        } else { heading = nil }
+        } else if loc.course >= 0 { heading = loc.course }
+        else { heading = nil }
         busy = true
         let gen = generation
         let mode = self.mode
@@ -390,7 +392,6 @@ enum ScenicOverpass {
          nwr["waterway"="dam"]["name"](\(b));
          nwr["waterway"="waterfall"]["name"]["wikipedia"](\(b));
          nwr["natural"="water"]["name"]["wikipedia"](\(b));
-         nwr["man_made"="bridge"]["name"]["wikipedia"](\(b));
          nwr["tourism"="viewpoint"]["name"]["wikipedia"](\(b)););
         out center tags;
         """
@@ -406,7 +407,6 @@ enum ScenicOverpass {
         if t["waterway"] == "dam" { return "dam" }
         if t["waterway"] == "waterfall" { return "waterfall" }
         if t["natural"] == "water" { return "lake" }
-        if t["man_made"] == "bridge" || t["bridge"] != nil { return "bridge" }
         if t["tourism"] == "viewpoint" { return "viewpoint" }
         return nil
     }

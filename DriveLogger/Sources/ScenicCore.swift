@@ -34,11 +34,10 @@ enum ScenicCore {
         case "peak", "volcano": return KindInfo(label: "山", height: 0, maxKm: 150, minAngle: 0.1)
         case "castle": return KindInfo(label: "城", height: 25, maxKm: 15, minAngle: 0.15)
         case "pagoda": return KindInfo(label: "塔", height: 30, maxKm: 15, minAngle: 0.15)
-        case "temple": return KindInfo(label: "寺", height: 15, maxKm: 1.2, minAngle: 0.5)
+        case "temple": return KindInfo(label: "寺", height: 15, maxKm: 0.8, minAngle: 0.5)
         case "shrine": return KindInfo(label: "神社", height: 12, maxKm: 1, minAngle: 0.5)
         case "tower": return KindInfo(label: "塔", height: 50, maxKm: 80, minAngle: 0.1)
         case "dam": return KindInfo(label: "ダム", height: 40, maxKm: 10, minAngle: 0.15)
-        case "bridge": return KindInfo(label: "橋", height: 30, maxKm: 6, minAngle: 0.15)
         case "lake": return KindInfo(label: "湖", height: 0, maxKm: 8, minAngle: 0)
         case "waterfall": return KindInfo(label: "滝", height: 30, maxKm: 4, minAngle: 0.15)
         default: return KindInfo(label: "名所", height: 10, maxKm: 2, minAngle: 0.3)
@@ -46,6 +45,22 @@ enum ScenicCore {
     }
 
     static func isPeak(_ kind: String) -> Bool { kind == "peak" || kind == "volcano" }
+
+    /// 有名さ(案内の優先度)。山は高いほど・Wikipedia があるほど上(富士山 ≒ 14、2000m 級 ≒ 4、1000m 級 ≒ 1)。
+    /// 小さな山や近くの寺社が、大きな山の案内の枠を取らないようにする
+    static func fame(_ s: Spot) -> Double {
+        let w = s.wiki != nil ? 1.0 : 0.4
+        if isPeak(s.kind) { return w * max(0.3, pow((s.ele ?? 0) / 1000, 2)) }
+        let base: Double
+        switch s.kind {
+        case "castle": base = 3
+        case "pagoda", "tower", "lake": base = 2
+        case "dam", "waterfall": base = 1
+        case "viewpoint": base = 0.8
+        default: base = 0.5
+        }
+        return w * base
+    }
 
     /// 目の高さ(地面から m)。電車は床が高く、高架も多いので少し高め
     static func eyeHeight(_ mode: String) -> Double {
@@ -179,7 +194,7 @@ enum ScenicCore {
             let brg = bearing(lat, lon, s.lat, s.lon)
             let dir = relativeDirection(heading: heading, bearing: brg)
             if s.kind == "lake" {
-                out.append(Hit(spot: s, d: d, bearing: brg, dir: dir, visibleM: 0, apparent: 0, score: 1 - d / (inf.maxKm * 1000)))
+                out.append(Hit(spot: s, d: d, bearing: brg, dir: dir, visibleM: 0, apparent: 0, score: (1 - d / (inf.maxKm * 1000)) * fame(s)))
                 continue
             }
             let base = sampler(s.lat, s.lon) ?? 0
@@ -193,7 +208,7 @@ enum ScenicCore {
             let shown = peak ? sight.visibleM : min(sight.visibleM, top - base)
             let apparent = atan(shown / d) * 180 / .pi
             if apparent < inf.minAngle { continue }
-            let score = apparent * (s.wiki != nil ? 2 : 1)
+            let score = apparent * fame(s)
             out.append(Hit(spot: s, d: d, bearing: brg, dir: dir, visibleM: sight.visibleM, apparent: apparent, score: score))
         }
         return out.sorted { $0.score > $1.score }
@@ -238,18 +253,16 @@ enum ScenicCore {
     }
 
     /// 同じ山の峰(富士山の剣ヶ峰・白山岳…、鹿島槍ヶ岳 北峰など)を1つにまとめる。
-    /// radius 以内の峰は、Wikipedia があるもの → 名前が山・岳で終わるもの → 高いもの の順で1つ残し、標高は一番高い峰に合わせる
-    static func mergePeaks(_ spots: [Spot], radius: Double = 2500) -> [Spot] {
+    /// radius 以内の峰は、Wikipedia があるもの → 名前が山・岳で終わるもの → 高いもの の順で1つ残す(名前・標高・位置はその峰のまま)。
+    /// 槍ヶ岳と南岳(約2km)のような別の山はまとめない
+    static func mergePeaks(_ spots: [Spot], radius: Double = 1200) -> [Spot] {
         func rank(_ s: Spot) -> Double {
             (s.wiki != nil ? 4 : 0) + (s.name.hasSuffix("山") || s.name.hasSuffix("岳") || s.name.hasSuffix("富士") ? 2 : 0) + (s.ele ?? 0) / 10000
         }
         let peaks = spots.filter { isPeak($0.kind) }.sorted { rank($0) > rank($1) }
         var kept: [Spot] = []
         for p in peaks {
-            if let i = kept.firstIndex(where: { dist($0.lat, $0.lon, p.lat, p.lon) < radius }) {
-                if (p.ele ?? 0) > (kept[i].ele ?? 0) { kept[i].ele = p.ele; kept[i].lat = p.lat; kept[i].lon = p.lon }
-                continue
-            }
+            if kept.contains(where: { dist($0.lat, $0.lon, p.lat, p.lon) < radius }) { continue }
             kept.append(p)
         }
         return kept + spots.filter { !isPeak($0.kind) }
@@ -258,17 +271,16 @@ enum ScenicCore {
     // MARK: - 案内の順番
 
     /// 声の案内の順番(地図リポジトリの server/scenic.mjs の Announcer と同じ)
-    /// - 2回続けて(15秒あけて)見えたものだけ(一瞬だけ見えるものは言わない)
-    /// - 後ろ(進行方向から maxRel 度より後ろ)は言わない
+    /// - 3回続けて(15秒おきで30秒)見えたものだけ(一瞬だけ見えるものは言わない)
+    /// - 後ろ(進行方向から maxRel 度より後ろ。4時・8時より後ろ)は言わない
     /// - 今見えているものの点数の上位 top 個の中から、まだ言っていないものを1つ
-    /// - 案内の間は gap 秒あける。同じスポットは見えている間はもう言わず、見えなくなって forget 秒たち、
-    ///   前に言ってから repeatSec 秒たったら言い直す
+    /// - 案内の間は gap 秒あける。同じスポットは前に言ってから repeatSec 秒たつまで言わない
     struct Announcer {
         var gap: Double = 60
         var repeatSec: Double = 1200
         var forget: Double = 60
         var top = 3
-        var maxRel: Double = 120
+        var maxRel: Double = 105
         private(set) var lastSaid = -Double.infinity
         private(set) var saidAt: [String: Double] = [:]
         private(set) var seenAt: [String: Double] = [:]
@@ -285,12 +297,12 @@ enum ScenicCore {
             var fresh: [Hit] = []
             for (i, h) in hits.enumerated() {
                 let id = h.spot.id
-                let was = seenAt[id] != nil
+                // 続けて見えているか(前の回 = 約15秒前にも見えていたか)
+                if let last = seenAt[id], t - last <= 25 {} else { firstSeen[id] = t }
                 seenAt[id] = t
-                if firstSeen[id] == nil { firstSeen[id] = t }
                 if i >= top || abs(h.dir.rel) > maxRel { continue }
-                if t - (firstSeen[id] ?? t) < 10 { continue }
-                if let s = saidAt[id], was || t - s < repeatSec { continue }
+                if t - (firstSeen[id] ?? t) < 25 { continue }
+                if let s = saidAt[id], t - s < repeatSec { continue }
                 fresh.append(h)
             }
             guard t - lastSaid >= gap, let h = fresh.first else { return [] }

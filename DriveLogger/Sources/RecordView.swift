@@ -354,7 +354,6 @@ struct ScenicPanel: View {
         case "temple", "shrine", "pagoda": return "building.fill"
         case "lake": return "drop.fill"
         case "dam", "waterfall": return "water.waves"
-        case "bridge": return "road.lanes"
         case "tower": return "antenna.radiowaves.left.and.right"
         default: return "binoculars.fill"
         }

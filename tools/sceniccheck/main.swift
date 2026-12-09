@@ -69,23 +69,25 @@ do {
     if let p = by["p"] {
         check("案内の文", ScenicCore.speech(p) == "左 9時の方向に 常念岳、25キロ先", ScenicCore.speech(p))
     }
-    // 案内の順番: 2回続けて見えたら1つずつ、60秒あける。見え続けている間はもう言わない
+    // 案内の順番: 3回続けて(30秒)見えたら1つずつ、60秒あける。前に言ったものは20分言わない
     var a = ScenicCore.Announcer()
-    let first = a.update(t: 0, hits: v)
-    check("1回目に見えただけでは言わない", first.isEmpty, "\(first.count)")
-    let second = a.update(t: 15, hits: v)
-    check("2回続けて見えたら点数の高い1つ", second.count == 1, second.map { $0.spot.name }.joined(separator: ","))
+    check("1・2回目に見えただけでは言わない", a.update(t: 0, hits: v).isEmpty && a.update(t: 15, hits: v).isEmpty, "")
     let third = a.update(t: 30, hits: v)
-    check("60秒たつまで次は言わない", third.isEmpty, "\(third.count)")
-    let fourth = a.update(t: 75, hits: v)
-    check("次は2つ目", fourth.count == 1 && fourth[0].spot.id != second[0].spot.id, fourth.map { $0.spot.name }.joined(separator: ","))
-    let fifth = a.update(t: 140, hits: v)
-    check("見え続けているものはもう言わない", fifth.isEmpty, fifth.map { $0.spot.name }.joined(separator: ","))
+    check("3回続けて見えたら点数の高い1つ", third.count == 1, third.map { $0.spot.name }.joined(separator: ","))
+    let between = [45.0, 60, 75].flatMap { a.update(t: $0, hits: v) }
+    check("60秒たつまで次は言わない", between.isEmpty, "\(between.count)")
+    let next = a.update(t: 90, hits: v)
+    check("次は2つ目", next.count == 1 && next[0].spot.id != third.first?.spot.id, next.map { $0.spot.name }.joined(separator: ","))
+    let later = stride(from: 105.0, through: 600, by: 15).flatMap { a.update(t: $0, hits: v) }
+    check("言ったものは20分言わない", later.isEmpty, later.map { $0.spot.name }.joined(separator: ","))
+    var c = ScenicCore.Announcer()
+    _ = c.update(t: 0, hits: v); _ = c.update(t: 15, hits: v)
+    check("途切れたら数え直す", c.update(t: 60, hits: v).isEmpty, "")
     // 後ろ(真後ろの向き)は言わない
     var b = ScenicCore.Announcer()
     let back = ScenicCore.visibleSpots(s, spots: spots, lat: 36.2, lon: 137.9, heading: 90, mode: "car").filter { $0.spot.id == "p" }
-    _ = b.update(t: 0, hits: back)
-    check("真後ろの山は言わない", b.update(t: 15, hits: back).isEmpty, back.first.map { $0.dir.side } ?? "なし")
+    let saidBack = [0.0, 15, 30, 45].flatMap { b.update(t: $0, hits: back) }
+    check("真後ろの山は言わない", saidBack.isEmpty, back.first.map { $0.dir.side } ?? "なし")
 }
 
 // 暗さ(12/9 松本の日の入りは 16:33 ごろ)と峰のまとめ
@@ -103,8 +105,12 @@ do {
         ScenicCore.Spot(id: "2", name: "富士山", kind: "peak", lat: 35.3628, lon: 138.731, ele: 3776, height: nil, wiki: "ja:富士山"),
         ScenicCore.Spot(id: "3", name: "白山岳", kind: "peak", lat: 35.367, lon: 138.732, ele: 3756, height: nil, wiki: nil),
         ScenicCore.Spot(id: "4", name: "宝永山", kind: "peak", lat: 35.3256, lon: 138.7139, ele: 2693, height: nil, wiki: "ja:宝永山"),
+        ScenicCore.Spot(id: "5", name: "槍ヶ岳", kind: "peak", lat: 36.3420, lon: 137.6476, ele: 3180, height: nil, wiki: "ja:槍ヶ岳"),
+        ScenicCore.Spot(id: "6", name: "南岳", kind: "peak", lat: 36.3239, lon: 137.6430, ele: 3033, height: nil, wiki: "ja:南岳"),
     ])
-    check("富士山の峰は1つに", m.map { $0.name }.sorted() == ["宝永山", "富士山"], m.map { $0.name }.joined(separator: ","))
+    check("富士山の峰は1つに・槍ヶ岳と南岳は別", m.map { $0.name }.sorted() == ["南岳", "宝永山", "富士山", "槍ヶ岳"].sorted(), m.map { $0.name }.joined(separator: ","))
+    check("残した峰の標高はその峰のまま", m.first { $0.name == "富士山" }?.ele == 3776, "")
+    check("大きい山ほど有名さが上", ScenicCore.fame(m[0]) > 10 && ScenicCore.fame(ScenicCore.Spot(id: "t", name: "寺", kind: "temple", lat: 0, lon: 0, ele: nil, height: nil, wiki: "x")) < 1, "\(ScenicCore.fame(m[0]))")
 }
 
 check("距離の言い方", ScenicCore.distanceText(25_300) == "25キロ" && ScenicCore.distanceText(3_840) == "3.8キロ" && ScenicCore.distanceText(640) == "600メートル", ScenicCore.distanceText(3_840))
