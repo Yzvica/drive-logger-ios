@@ -142,6 +142,36 @@ struct NaviRunView: View {
             .foregroundStyle(.white)
             .background(b.offRoute ? Color.red : b.detour ? Color.purple : Color(red: 0.05, green: 0.45, blue: 0.25))
 
+            // 車線(データがある交差点だけ)。使える車線を白く、ほかは薄く
+            if !b.lanes.isEmpty && !b.offRoute {
+                HStack(spacing: 4) {
+                    ForEach(Array(b.lanes.enumerated()), id: \.offset) { _, lane in
+                        Image(systemName: lane.icon)
+                            .font(.system(size: 24, weight: .bold))
+                            .frame(width: 40, height: 36)
+                            .foregroundStyle(lane.ok ? Color.white : Color.white.opacity(0.3))
+                            .background(lane.ok ? Color.white.opacity(0.18) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                    }
+                }
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity)
+                .background(Color(red: 0.03, green: 0.32, blue: 0.18))
+            }
+
+            // その次の案内
+            if !b.then.text.isEmpty && !b.offRoute {
+                HStack(spacing: 8) {
+                    Text("その先").font(.subheadline.bold()).foregroundStyle(.white.opacity(0.8))
+                    Image(systemName: b.then.icon).font(.system(size: 20, weight: .bold))
+                    Text(b.then.text).font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.7)
+                    Spacer(minLength: 4)
+                    Text(b.then.gap).font(.subheadline).monospacedDigit().foregroundStyle(.white.opacity(0.8))
+                }
+                .padding(.horizontal, 16).padding(.vertical, 6)
+                .foregroundStyle(.white)
+                .background(b.detour ? Color(red: 0.32, green: 0.12, blue: 0.4) : Color(red: 0.02, green: 0.25, blue: 0.14))
+            }
+
             NaviMapView(course: navi.course, detour: navi.detourLine, ahead: navi.ahead, location: navi.location, zoomDownIn: AppSettings.shared.oneFingerZoomDownIn)
                 .ignoresSafeArea(edges: .horizontal)
 

@@ -21,6 +21,42 @@ check("距離 300m", NaviSpeech.distance(310) == "300メートル", NaviSpeech.d
 check("距離 120m", NaviSpeech.distance(120) == "100メートル", NaviSpeech.distance(120))
 check("名前の重なり", NaviSpeech.clean("左折、神奈川県道40号神奈川県道40号横浜厚木線") == "左折、神奈川県道40号横浜厚木線" && NaviSpeech.clean("国道1号") == "国道1号", NaviSpeech.clean("左折、神奈川県道40号神奈川県道40号横浜厚木線"))
 check("角度の差", angleDiff(10, 350) == 20 && angleDiff(350, 10) == -20, "\(angleDiff(10, 350))")
+check("車線 いちばん右", NaviSpeech.laneHint(count: 3, use: [2]) == "いちばん右の車線", NaviSpeech.laneHint(count: 3, use: [2]))
+check("車線 左側", NaviSpeech.laneHint(count: 4, use: [0, 1]) == "左側の車線", NaviSpeech.laneHint(count: 4, use: [0, 1]))
+check("車線 左から2番目", NaviSpeech.laneHint(count: 4, use: [1]) == "左から2番目の車線", NaviSpeech.laneHint(count: 4, use: [1]))
+check("車線 全部・不明・飛び飛びは言わない", NaviSpeech.laneHint(count: 2, use: [0, 1]).isEmpty && NaviSpeech.laneHint(count: 3, use: []).isEmpty && NaviSpeech.laneHint(count: 3, use: [0, 2]).isEmpty, "")
+do {
+    // 地図の案内のデータの車線(lanes・use)を読む。古いデータ(車線なし)も読める
+    let json = """
+    {"v":1,"name":"t","length":2000,"pts":[35,139,35,139.02],"man":[{"i":1,"at":1000,"kind":"turn","angle":90,"text":"右折","road":"","lanes":"left|through|through;right","use":[2]},{"i":1,"at":2000,"kind":"arrive","angle":0,"text":"目的地","road":""}],"roads":[],"free":[],"exp":[]}
+    """
+    let g = try? JSONDecoder().decode(NaviGuideData.self, from: Data(json.utf8))
+    let line = g.flatMap { NaviLine(guide: $0) }
+    let s0 = line?.steps.first
+    check("車線を読む", s0?.lanes == ["left", "through", "through;right"] && s0?.use == [2] && line?.steps.last?.lanes.isEmpty == true, "\(s0?.lanes ?? []) \(s0?.use ?? [])")
+}
+do {
+    // 東へ 3km の線。1000m で右折(車線あり)、1150m で左折。300m 手前で車線と「その先」を言う
+    let pts = (0...3).map { GeoPoint(lat: 35.0, lon: 139.0 + Double($0) * 1000 / (111_320 * cos(35.0 * .pi / 180))) }
+    let steps = [
+        NaviLine.Step(at: 1000, kind: "turn", angle: 90, text: "右折、国道1号", road: "国道1号", lanes: ["left", "through", "right"], use: [2]),
+        NaviLine.Step(at: 1150, kind: "turn", angle: -90, text: "左折、国道2号", road: "国道2号"),
+        NaviLine.Step(at: 3000, kind: "arrive", angle: 0, text: "目的地", road: ""),
+    ]
+    let line = NaviLine(pts: pts, steps: steps)
+    let e = NaviEngine(line: line)
+    var said: [String] = []
+    var t = 0.0
+    var m = 0.0
+    while m < 1000 {
+        said += e.update(line.point(at: m), speed: 12, heading: 90, hAcc: 5, time: t)
+        if m > 600 && m < 900 { check("その次の案内", e.followingStep?.text == "左折、国道2号", e.followingStep?.text ?? "なし") ; break }
+        m += 12
+        t += 1
+    }
+    let far = said.first { $0.contains("右折、国道1号") } ?? ""
+    check("車線と「その先」を言う", far.contains("いちばん右の車線です") && far.contains("その先、左折、国道2号"), far)
+}
 check("時間の書き方", NaviSpeech.durationLabel(35 * 60) == "35分" && NaviSpeech.durationLabel(125 * 60) == "2時間05分", NaviSpeech.durationLabel(125 * 60))
 do {
     // 東へ 2km の線(1km ごとの点)。地図の見積もり(ts)があればそれを使い、無ければ道の種類の目安

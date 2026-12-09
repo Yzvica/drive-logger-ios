@@ -19,6 +19,10 @@ struct NaviGuideData: Codable {
         var text: String
         /// その先の道の名前
         var road: String
+        /// 交差点の手前の車線(OSM の turn:lanes。進む向きの左から「|」区切り、1つの車線の向きは「;」区切り)。データにある所だけ
+        var lanes: String? = nil
+        /// lanes のうち、この案内で進むのに使える車線(左から 0 始まり)
+        var use: [Int]? = nil
     }
     struct RoadMark: Codable {
         var i: Int
@@ -81,6 +85,10 @@ struct NaviLine {
         var angle: Double
         var text: String
         var road: String
+        /// 交差点の手前の車線(左から。1つの車線の向きは「;」区切り: "left", "through;right" など)。無ければ空
+        var lanes: [String] = []
+        /// lanes のうち、進むのに使える車線の添字
+        var use: [Int] = []
     }
     let pts: [GeoPoint]
     /// 各点の、線の最初からの距離(m)
@@ -194,7 +202,12 @@ struct NaviLine {
         var acc: [Double] = [0]
         for j in pts.indices.dropFirst() { acc.append(acc[j - 1] + geoDistance(pts[j - 1], pts[j])) }
         let at = { (i: Int) -> Double in acc[max(0, min(acc.count - 1, i))] }
-        let steps = g.man.map { Step(at: at($0.i), kind: $0.kind, angle: $0.angle, text: NaviSpeech.clean($0.text), road: NaviSpeech.clean($0.road)) }
+        let steps = g.man.map { m -> Step in
+            let lanes = (m.lanes ?? "").split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+            let ok = lanes.count >= 2
+            return Step(at: at(m.i), kind: m.kind, angle: m.angle, text: NaviSpeech.clean(m.text), road: NaviSpeech.clean(m.road),
+                        lanes: ok ? lanes : [], use: ok ? (m.use ?? []).filter { $0 >= 0 && $0 < lanes.count }.sorted() : [])
+        }
         let ranges = { (list: [[Int]]) -> [ClosedRange<Double>] in
             list.compactMap { r -> ClosedRange<Double>? in r.count == 2 && at(r[0]) <= at(r[1]) ? at(r[0])...at(r[1]) : nil }
         }
@@ -296,6 +309,17 @@ enum NaviSpeech {
         text.replacingOccurrences(of: "([^、]+?[都道府県]道[0-9]+号)\\1", with: "$1", options: .regularExpression)
     }
 
+    /// 使う車線を声で言う(「いちばん右の車線」「左側の車線」「左から2番目の車線」)。
+    /// 全部の車線が使える・使える車線がわからない・飛び飛びのときは空
+    static func laneHint(count n: Int, use: [Int]) -> String {
+        let u = Array(Set(use)).sorted()
+        guard n >= 2, let first = u.first, let last = u.last, u.count < n, last - first + 1 == u.count, first >= 0, last < n else { return "" }
+        if first == 0 { return u.count == 1 ? "いちばん左の車線" : "左側の車線" }
+        if last == n - 1 { return u.count == 1 ? "いちばん右の車線" : "右側の車線" }
+        if u.count == 1 { return "左から\(first + 1)番目の車線" }
+        return "真ん中の車線"
+    }
+
     static func distance(_ m: Double) -> String {
         if m >= 950 {
             let km = (m / 500).rounded() / 2
@@ -381,6 +405,8 @@ final class NaviEngine {
     }
 
     var nextStep: NaviLine.Step? { nextIndex < line.steps.count ? line.steps[nextIndex] : nil }
+    /// その次の案内(画面に「その先」として出す)
+    var followingStep: NaviLine.Step? { nextIndex + 1 < line.steps.count ? line.steps[nextIndex + 1] : nil }
     var distanceToNext: Double? {
         guard let p = progress, let s = nextStep else { return nil }
         return max(0, s.at - p)
@@ -535,12 +561,17 @@ final class NaviEngine {
             text = stage == 3 ? "まもなく目的地です" : "\(NaviSpeech.distance(d))先、目的地です"
         } else {
             text = (stage == 3 ? "まもなく、" : "\(NaviSpeech.distance(d))先、") + s.text
-            // すぐ次の案内(200m 以内)もまとめて言う
+            // 車線がわかれば、遠く・近くの読み上げで使う車線を言う(前もって車線を移れるように)
+            let hint = NaviSpeech.laneHint(count: s.lanes.count, use: s.use)
+            if stage < 3 && !hint.isEmpty { text += "。\(hint)です" }
+            // すぐ次の案内もまとめて言う(200m 以内。「まもなく」のときは 400m 以内)
             if nextIndex + 1 < line.steps.count {
                 let n = line.steps[nextIndex + 1]
-                if n.at - s.at < 200 {
-                    text += n.kind == "arrive" ? "。その先、目的地です" : "。その先、\(n.text)"
-                    said[nextIndex + 1] = max(said[nextIndex + 1], 2)
+                let gap = n.at - s.at
+                if gap < (stage == 3 ? 400 : 200) {
+                    let soon = gap < 100 ? "すぐ" : ""
+                    text += n.kind == "arrive" ? "。その先\(soon)、目的地です" : "。その先\(soon)、\(n.text)"
+                    if gap < 200 { said[nextIndex + 1] = max(said[nextIndex + 1], 2) }
                 }
             }
         }
