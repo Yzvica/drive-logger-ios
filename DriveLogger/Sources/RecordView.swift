@@ -6,6 +6,7 @@ struct RecordView: View {
     @EnvironmentObject var settings: AppSettings
     @ObservedObject private var rain = RainFetcher.shared
     @ObservedObject private var amedas = AmedasFetcher.shared
+    @ObservedObject private var scenic = ScenicGuide.shared
 
     var body: some View {
         VStack(spacing: 16) {
@@ -78,6 +79,10 @@ struct RecordView: View {
             if recorder.isRecording && rain.active {
                 RainPanel(now: rain.now, ahead: rain.ahead, problem: rain.problem,
                           amedasRain: amedas.rain, amedasWeather: amedas.weather)
+            }
+
+            if recorder.isRecording && scenic.active {
+                ScenicPanel(items: scenic.items, status: scenic.status)
             }
 
             if recorder.isRecording && mode.isCar {
@@ -325,5 +330,64 @@ struct AmedasLine: View {
             if let s = Amedas.windText(w) { p.append(s) }
         }
         return p
+    }
+}
+
+/// 車窓から見える山・名所(ScenicGuide)。左の窓は赤、右の窓は青
+struct ScenicPanel: View {
+    let items: [ScenicGuide.Item]
+    let status: String?
+
+    static func color(_ window: String) -> Color {
+        switch window {
+        case "left": return .red
+        case "right": return .blue
+        case "front": return .green
+        default: return .secondary
+        }
+    }
+
+    static func icon(_ kind: String) -> String {
+        switch kind {
+        case "peak", "volcano": return "mountain.2.fill"
+        case "castle": return "building.columns.fill"
+        case "temple", "shrine", "pagoda": return "building.fill"
+        case "lake": return "drop.fill"
+        case "dam", "waterfall": return "water.waves"
+        case "tower": return "antenna.radiowaves.left.and.right"
+        default: return "binoculars.fill"
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Image(systemName: "binoculars").foregroundStyle(.secondary)
+                Text("車窓から見えるもの").font(.caption.bold()).foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+            }
+            if items.isEmpty {
+                Text(status ?? "いま見えるはずの山や名所はありません")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(items) { it in
+                HStack(spacing: 6) {
+                    Text("\(it.side) \(it.clock)時")
+                        .font(.caption.bold()).foregroundStyle(.white)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(ScenicPanel.color(it.window), in: Capsule())
+                    Image(systemName: ScenicPanel.icon(it.kind)).font(.caption).foregroundStyle(.secondary)
+                    Text(it.title).font(.subheadline.bold()).lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text(it.distance).font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                }
+            }
+            if !items.isEmpty, let status {
+                Text(status).font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 10))
     }
 }

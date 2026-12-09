@@ -649,6 +649,11 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         }
     }
 
+    /// 車窓スポット案内(ScenicGuide)の声。ナビの「声を出さない」に従う。ナビの案内を話している間は割り込まず後ろに並ぶ
+    func sayScenic(_ text: String) {
+        say([text])
+    }
+
     /// 音量の設定を変えたときに、その大きさで試しに話す
     func sayTest() {
         queue.async { self.synth.stopSpeaking(at: .immediate) }

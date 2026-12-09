@@ -81,8 +81,24 @@ final class AppSettings: ObservableObject {
         didSet { UserDefaults.standard.set(oneFingerZoomDownIn, forKey: "oneFingerZoomDownIn") }
     }
 
+    /// 記録中、車窓から見える山・名所を案内する(ScenicGuide)
+    @Published var scenicGuide: Bool {
+        didSet { UserDefaults.standard.set(scenicGuide, forKey: "scenicGuide") }
+    }
+    /// 車窓の案内を声でも知らせる
+    @Published var scenicVoice: Bool {
+        didSet { UserDefaults.standard.set(scenicVoice, forKey: "scenicVoice") }
+    }
+    /// 山だけでなく、城・寺社・塔・ダム・湖なども案内する
+    @Published var scenicBuildings: Bool {
+        didSet { UserDefaults.standard.set(scenicBuildings, forKey: "scenicBuildings") }
+    }
+
     private init() {
         let d = UserDefaults.standard
+        scenicGuide = d.object(forKey: "scenicGuide") as? Bool ?? true
+        scenicVoice = d.object(forKey: "scenicVoice") as? Bool ?? true
+        scenicBuildings = d.object(forKey: "scenicBuildings") as? Bool ?? true
         oneFingerZoomDownIn = d.object(forKey: "oneFingerZoomDownIn") as? Bool ?? true
         soundOff = d.bool(forKey: "soundOff")
         rainRadar = d.object(forKey: "rainRadar") as? Bool ?? true
