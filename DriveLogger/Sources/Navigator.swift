@@ -141,6 +141,24 @@ struct NaviBanner: Equatable {
     var via = ""
     var offRoute = false
     var detour = false
+    /// 次の案内の交差点の手前の車線(左から)。データが無い所は空
+    var lanes: [NaviLaneMark] = []
+    /// その次の案内(「その先」)。無ければ text が空
+    var then = NaviThen()
+}
+
+/// 車線1本の矢印と、この案内で使える車線か
+struct NaviLaneMark: Equatable {
+    var icon: String
+    var ok: Bool
+}
+
+/// その次の案内
+struct NaviThen: Equatable {
+    var icon = ""
+    var text = ""
+    /// 次の案内からの距離(「120 m」)
+    var gap = ""
 }
 
 /// コースの音声案内。位置を受け取って NaviEngine(NaviCore.swift)で案内を決め、読み上げる。
@@ -582,6 +600,10 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
             }
             b.text = s.kind == "arrive" ? arriveText : s.text
             b.road = s.road
+            b.lanes = Navigator.laneMarks(s)
+            if s.kind != "arrive", let n = e.followingStep {
+                b.then = NaviThen(icon: Navigator.icon(n), text: n.kind == "arrive" ? arriveText : n.text, gap: NaviSpeech.label(max(0, n.at - s.at)))
+            }
         }
         if b != banner { banner = b }
     }
@@ -604,6 +626,30 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         }
         pts.append(course.point(at: end))
         ahead = pts.count >= 2 ? pts : []
+    }
+
+    /// 車線の向き(turn:lanes の値)の矢印
+    static func laneIcon(_ dir: String) -> String {
+        switch dir {
+        case "left", "sharp_left": return "arrow.turn.up.left"
+        case "slight_left", "merge_to_left": return "arrow.up.left"
+        case "right", "sharp_right": return "arrow.turn.up.right"
+        case "slight_right", "merge_to_right": return "arrow.up.right"
+        case "reverse": return "arrow.uturn.down"
+        default: return "arrow.up"
+        }
+    }
+
+    /// 案内の車線を矢印にする。使える車線は、案内の向きに近い矢印を出す(「左折・直進」の車線で直進するなら直進の矢印)
+    static func laneMarks(_ s: NaviLine.Step) -> [NaviLaneMark] {
+        guard s.lanes.count >= 2 else { return [] }
+        let want = icon(s)
+        return s.lanes.enumerated().map { k, lane in
+            let icons = lane.split(separator: ";").map { laneIcon(String($0)) }
+            let ok = s.use.contains(k)
+            let pick = ok ? (icons.first { $0 == want } ?? icons.first) : icons.first
+            return NaviLaneMark(icon: pick ?? "arrow.up", ok: ok)
+        }
     }
 
     static func icon(_ s: NaviLine.Step) -> String {
