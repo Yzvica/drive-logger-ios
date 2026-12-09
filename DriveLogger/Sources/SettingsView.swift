@@ -67,6 +67,18 @@ struct SettingsView: View {
                     Text("記録中、ネットにつながっていれば(テザリングなど)、気象庁の雨雲レーダーを5分ごとに取って保管し、いまいる場所の雨の強さとこの先30分の予測を記録画面に出します。あわせて最寄りのアメダス観測所の実測(10分ごとの雨量・気温・風)も取って出します。保管したデータは走行ログと一緒に送り、動画の雨雲レーダーに使います。通信量は1時間で1MB ほどです。つながっていない間のぶんは、つながったときに3時間前までさかのぼって取ります。飛行機の記録では取りません。")
                 }
                 Section {
+                    Toggle("車窓から見える山・名所を案内する", isOn: $settings.scenicGuide)
+                        .disabled(recording.isRecording)
+                    Toggle("声でも知らせる", isOn: $settings.scenicVoice)
+                        .disabled(!settings.scenicGuide)
+                    Toggle("城・寺社・塔・ダム・湖なども", isOn: $settings.scenicBuildings)
+                        .disabled(!settings.scenicGuide)
+                } header: {
+                    Text("車窓スポット")
+                } footer: {
+                    Text("記録中(飛行機以外)、進行方向から見て「右前方 2時の方向に 常念岳、25キロ先」のように、見えるはずの山や名所を画面と声で知らせます。国土地理院の標高データで間に山がないかを調べ、地球の丸みも入れて計算します。木・建物・防音壁・トンネルは計算に入らないので、実際には見えないこともあります。山は OpenStreetMap の名前と標高があるもの(Wikipedia のある山・1500m 以上など)、建物は城・Wikipedia のある寺社などです。データはネットにつながっているときに周りの分を取って保管し、一度取った場所は通信なしでも使えます(初めての場所では1回 数MB)。見えたものは走行フォルダの scenic.jsonl に残します。")
+                }
+                Section {
                     Text("記録中にアプリが裏で終了すると、\(Int(Watchdog.delay))秒ほどで通知が届きます。初めて記録するときに通知を許可してください")
                         .font(.footnote).foregroundStyle(.secondary)
                 } header: {

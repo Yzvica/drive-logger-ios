@@ -6,7 +6,7 @@ import SwiftUI
 
 /// ヘルプの項目
 enum HelpTopic: String, CaseIterable, Identifiable, Hashable {
-    case overview, sounds, record, modes, coach, eval, segments, ride, logs, upload, navi, info, trouble
+    case overview, sounds, record, modes, coach, eval, segments, ride, logs, upload, navi, scenic, info, trouble
 
     var id: String { rawValue }
 
@@ -23,6 +23,7 @@ enum HelpTopic: String, CaseIterable, Identifiable, Hashable {
         case .logs: return "ログ・振り返り・記録を分ける"
         case .upload: return "地図サーバーへの送信"
         case .navi: return "ナビ(音声案内)"
+        case .scenic: return "車窓スポット案内"
         case .info: return "情報タブ(雨雲・アメダス)"
         case .trouble: return "困ったとき"
         }
@@ -41,6 +42,7 @@ enum HelpTopic: String, CaseIterable, Identifiable, Hashable {
         case .logs: return "list.bullet"
         case .upload: return "arrow.up.circle"
         case .navi: return "arrow.triangle.turn.up.right.diamond"
+        case .scenic: return "binoculars"
         case .info: return "cloud.sun"
         case .trouble: return "questionmark.circle"
         }
@@ -60,6 +62,7 @@ enum HelpTopic: String, CaseIterable, Identifiable, Hashable {
         case .logs: return "移動手段を直す 分ける はさみ 再生 リプレイ グラフ 削除 天気 ファイル 共有 トンネル"
         case .upload: return "自動 Wi-Fi テザリング モバイル 未送信 MiniPC Tailscale Google ドライブ _drivelog"
         case .navi: return "コース 受け取る 案内 声 音量 音楽を小さく 外れた 逆 戻りました 到着 道なり Apple 経路 一般道 トンネル CarPlay"
+        case .scenic: return "車窓 山 名所 城 寺 神社 塔 ダム 湖 左 右 何時 見える 標高 見通し 電車 scenic"
         case .info: return "雨雲レーダー ナウキャスト アメダス 気温 風 予測"
         case .trouble: return "止まる 落ちた 通知 位置情報 常に 送れない GPS 精度 評価できない"
         }
@@ -127,6 +130,7 @@ struct HelpPage: View {
             case .logs: HelpLogs()
             case .upload: HelpUpload()
             case .navi: HelpNavi()
+            case .scenic: HelpScenic()
             case .info: HelpInfo()
             case .trouble: HelpTrouble()
             }
@@ -751,6 +755,23 @@ private struct HelpNavi: View {
 }
 
 // MARK: - 情報
+
+private struct HelpScenic: View {
+    var body: some View {
+        Section {
+            HelpItem(title: "何を知らせるか", text: "記録中(飛行機以外)、いま窓から見えるはずの山や名所を、記録画面の「車窓から見えるもの」と声で知らせます。例:「右前方 2時の方向に 常念岳、25キロ先」。時計の向きは進行方向が12時、右が3時、左が9時です。")
+            HelpItem(title: "色", text: "赤=左の窓、青=右の窓、緑=正面。")
+            HelpItem(title: "見えるかどうかの計算", text: "国土地理院の標高データ(遠くは約120m、近くは約30m の細かさ)で、今いる所から山の頂(建物は屋根の高さ)まで間に山が挟まっていないかを調べます。地球の丸みと空気の屈折も入れます。頂から少しでも見えれば案内し、建物は高さの3分の1以上が見えて、ある程度の大きさに見えるものだけにします。")
+            HelpItem(title: "見えないことがある", text: "木・建物・防音壁・切り通し・トンネルは標高データにないので、計算上は見えても実際には見えないことがあります。雲や霞も見ていません。")
+            HelpItem(title: "対象", text: "山: OpenStreetMap で名前と標高があり、Wikipedia のある山、1500m 以上で Wikidata のある山、2500m 以上の山。建物など(設定でオフにできます): 城(跡だけのものは除く)、Wikipedia のある寺・神社、五重塔、60m 以上の塔、ダム、Wikipedia のある滝・湖・橋・展望地。")
+            HelpItem(title: "声", text: "見え始めたときに1つずつ、20秒以上あけて話します。同じものは見えている間はもう言わず、10分たってまた見えたら言い直します。電車・その他の記録では、イヤホン・Bluetooth・車につないでいるときだけ話します(車内で声が出ないように)。")
+            HelpItem(title: "データと通信", text: "ネットにつながっているときに、周り(山は150km、建物は16km)のデータを取って端末に保管します。初めての場所では数MB。一度取った場所は通信なしで使えます。")
+            HelpItem(title: "記録", text: "見えたものは走行フォルダの scenic.jsonl に15秒ごとに残します(あとで地図や動画の説明文に使うため)。")
+        } header: {
+            Text("車窓スポット案内")
+        }
+    }
+}
 
 private struct HelpInfo: View {
     var body: some View {
