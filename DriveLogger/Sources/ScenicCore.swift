@@ -32,12 +32,12 @@ enum ScenicCore {
     static func info(_ kind: String) -> KindInfo {
         switch kind {
         case "peak", "volcano": return KindInfo(label: "山", height: 0, maxKm: 150, minAngle: 0.1)
-        case "castle": return KindInfo(label: "城", height: 25, maxKm: 15, minAngle: 0.15)
-        case "pagoda": return KindInfo(label: "塔", height: 30, maxKm: 15, minAngle: 0.15)
+        case "castle": return KindInfo(label: "城", height: 25, maxKm: 3, minAngle: 0.3)
+        case "pagoda": return KindInfo(label: "塔", height: 30, maxKm: 3, minAngle: 0.3)
         case "temple": return KindInfo(label: "寺", height: 15, maxKm: 1, minAngle: 0.5)
         case "shrine": return KindInfo(label: "神社", height: 12, maxKm: 1, minAngle: 0.5)
         case "tower": return KindInfo(label: "塔", height: 50, maxKm: 80, minAngle: 0.1)
-        case "dam": return KindInfo(label: "ダム", height: 40, maxKm: 10, minAngle: 0.15)
+        case "dam": return KindInfo(label: "ダム", height: 40, maxKm: 5, minAngle: 0.3)
         case "lake": return KindInfo(label: "湖", height: 0, maxKm: 8, minAngle: 0)
         case "waterfall": return KindInfo(label: "滝", height: 30, maxKm: 4, minAngle: 0.15)
         default: return KindInfo(label: "名所", height: 10, maxKm: 2, minAngle: 0.3)

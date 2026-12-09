@@ -389,7 +389,7 @@ enum ScenicOverpass {
          nwr["amenity"="place_of_worship"]["name"]["wikipedia"](\(b));
          nwr["building"="pagoda"](\(b));
          nwr["tower:type"="pagoda"](\(b));
-         nwr["waterway"="dam"]["name"](\(b));
+         nwr["waterway"="dam"]["name"]["wikipedia"](\(b));
          nwr["waterway"="waterfall"]["name"]["wikipedia"](\(b));
          nwr["natural"="water"]["name"]["wikipedia"](\(b));
          nwr["tourism"="viewpoint"]["name"]["wikipedia"](\(b)););
@@ -430,6 +430,7 @@ enum ScenicOverpass {
             }
             if k == "castle", t["building"] == nil, t["ruins"] == "yes" || t["castle_type"] == "fortress" || name.hasSuffix("跡") { continue }
             if k == "tower", (height ?? 0) < 60 { continue }
+            if k == "dam", wiki == nil { continue }
             let type = (e["type"] as? String)?.prefix(1) ?? "x"
             let id = "\(type)\(e["id"] as? Int ?? 0)"
             out.append(ScenicCore.Spot(id: id, name: name, kind: k, lat: lat, lon: lon, ele: ele, height: height, wiki: wiki))
