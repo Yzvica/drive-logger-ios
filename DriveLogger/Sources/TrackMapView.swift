@@ -84,6 +84,8 @@ struct TrackMapView: UIViewRepresentable {
             credit.bottomAnchor.constraint(equalTo: map.bottomAnchor, constant: -4),
         ])
         apply(style, to: map, context: context)
+        // 縮尺は左上の「地図」切り替えボタン(RecordView の重ね表示)の下に出す
+        MapScale.install(on: map, top: 48)
 
         // ダブルタップして上下に動かす拡大縮小を自前で行う(向きを選べるようにするため)
         context.coordinator.zoom.install(on: map, downIn: zoomDownIn)

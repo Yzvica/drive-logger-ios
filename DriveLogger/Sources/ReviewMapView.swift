@@ -63,6 +63,7 @@ struct ReviewMapView: UIViewRepresentable {
         map.addGestureRecognizer(tap)
 
         c.zoom.install(on: map, downIn: zoomDownIn)
+        MapScale.install(on: map)
 
         applyStyle(map, c)
         drawTrack(map, c)

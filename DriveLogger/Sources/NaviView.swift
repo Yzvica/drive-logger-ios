@@ -242,6 +242,7 @@ struct NaviMapView: UIViewRepresentable {
             button.heightAnchor.constraint(equalToConstant: 44),
         ])
         context.coordinator.button = button
+        MapScale.install(on: map)
         context.coordinator.zoom.install(on: map, downIn: zoomDownIn)
         context.coordinator.map = map
         return map
