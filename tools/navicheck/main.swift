@@ -236,6 +236,23 @@ if let data = try? Data(contentsOf: URL(fileURLWithPath: args[1]).appendingPathC
     for t in 0..<20 { said += e.update(offset(loop, 0, Double(t % 5) - 2), speed: 0, heading: nil, hAcc: 10, time: Double(t)) }
     check("周回 出発点で到着にしない", !e.arrived && (e.progress ?? 1e9) < 100, "progress \(Int(e.progress ?? -1)) m / \(said.joined(separator: " | "))")
 
+    // 出発点から 500m の所(行きと帰りが同じ道)で始め、出発点へ向かって(帰りと同じ向きに)走り出しても、
+    // 帰りの線に付いて「到着」「復路」にしない。行きの線に付き、逆向きと知らせる
+    let e3 = NaviEngine(line: loop)
+    var said3: [String] = []
+    said3 += e3.update(offset(loop, 500, 0), speed: 0, heading: nil, hAcc: 10, time: 0)
+    check("周回 出発点から500mで始めても帰りに付かない", (e3.progress ?? 1e9) < half, "progress \(Int(e3.progress ?? -1)) m")
+    var m3 = 500.0
+    var t3 = 1.0
+    while m3 > 100 {
+        let br = geoBearing(loop.point(at: m3 + 10), loop.point(at: m3 - 10))
+        said3 += e3.update(offset(loop, m3, 0), speed: 12, heading: br, hAcc: 8, time: t3)
+        t3 += 1
+        m3 -= 12
+    }
+    check("周回 出発点へ向かっても到着・復路にしない", !e3.arrived && (e3.progress ?? 0) < half && e3.wrongWay,
+          "progress \(Int(e3.progress ?? -1)) m wrongWay \(e3.wrongWay) / \(said3.joined(separator: " | "))")
+
     // そのまま一周すると、最後に到着する
     let r = drive(loop, v: 15)
     check("周回 一周して到着", r.engine.arrived && (r.said.last?.0 ?? 0) > loopLen - 200, "\(Int(r.said.last?.0 ?? -1)) m / \(Int(loopLen)) m")
