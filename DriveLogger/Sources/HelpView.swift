@@ -441,7 +441,7 @@ private struct HelpModes: View {
 private struct HelpCoach: View {
     var body: some View {
         Section {
-            HelpBullet("車の記録中だけ、記録画面に G円・直近5分の点数・急な操作の回数を出します。")
+            HelpBullet("車の記録中だけ、記録画面に G円・直近5分の点数・急な操作の回数を出します。G円は速度の左に並べ、スクロールしなくても両方見えるようにしています。")
             HelpBullet("最初は「車の向きを合わせています」と出ます。iPhone がどちらを向いて付いているかを、GPS の速度の変化と加速度を比べて決めます(GPS の組を \(LiveCoach.axesSamples) 個集め、よく合ったら完了)。ふつうに走りだせば1〜2分で合います。")
             HelpBullet("向きが分かるまでは、G の点も点数も出さず、急な操作の音も鳴りません。")
             HelpBullet("走っている途中で iPhone を付け直した(重力の向きが \(HF.n(LiveCoach.remountDeg, 0))° より変わった)ときは、向き合わせをやり直します。")

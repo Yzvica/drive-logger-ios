@@ -304,11 +304,15 @@ struct SegmentRow: View {
 /// 記録中に出す、G の点・直近 5 分の点数・出来事の回数
 struct CoachPanel: View {
     let state: CoachState
+    /// G の点もここに出すか(記録画面では速度の横に出すので false)
+    var showDot = true
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
-            GDot(lonG: state.lonG, latG: state.latG, ready: state.ready)
-                .frame(width: 104, height: 104)
+            if showDot {
+                GDot(lonG: state.lonG, latG: state.latG, ready: state.ready)
+                    .frame(width: 104, height: 104)
+            }
             VStack(alignment: .leading, spacing: 4) {
                 if !state.ready {
                     Text("車の向きを合わせています").font(.subheadline.bold())

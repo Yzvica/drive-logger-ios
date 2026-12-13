@@ -42,17 +42,16 @@ struct RecordView: View {
             // 地図と下のボタンのあいだはスクロールできるようにする(まとめや「記録の前に」が増えてもボタンに重ならない)
             ScrollView {
             VStack(spacing: 16) {
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(Display.kmh(recorder.speedMS))
-                    .font(.system(size: 72, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(recorder.speedEstimated ? .secondary : .primary)
-                VStack(alignment: .leading, spacing: 0) {
-                    if recorder.speedEstimated {
-                        Text("推定").font(.caption.bold()).foregroundStyle(.orange)
-                    }
-                    Text("km/h").font(.title3).foregroundStyle(.secondary)
+            if recorder.isRecording && mode.isCar {
+                // 車の記録中は G円と速度を横に並べ、スクロールせずに両方見えるようにする
+                HStack(alignment: .center, spacing: 12) {
+                    GDot(lonG: recorder.coachState.lonG, latG: recorder.coachState.latG, ready: recorder.coachState.ready)
+                        .frame(width: 112, height: 112)
+                    speedView
+                        .frame(maxWidth: .infinity)
                 }
+            } else {
+                speedView
             }
 
             HStack {
@@ -76,6 +75,11 @@ struct RecordView: View {
                     .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
 
+            if recorder.isRecording && mode.isCar {
+                // G円は上で速度の横に出しているので、ここは点数と回数だけ(雨や車窓より上に置く)
+                CoachPanel(state: recorder.coachState, showDot: false)
+            }
+
             if recorder.isRecording && rain.active {
                 RainPanel(now: rain.now, ahead: rain.ahead, problem: rain.problem,
                           amedasRain: amedas.rain, amedasWeather: amedas.weather)
@@ -83,10 +87,6 @@ struct RecordView: View {
 
             if recorder.isRecording && scenic.active {
                 ScenicPanel(items: scenic.items, status: scenic.status)
-            }
-
-            if recorder.isRecording && mode.isCar {
-                CoachPanel(state: recorder.coachState)
             }
 
             if !recorder.isRecording, let trip = recorder.lastTrip {
@@ -214,6 +214,24 @@ struct RecordView: View {
 
     @State private var confirmStop = false
     @AppStorage("showChecklist") private var showChecklist = true
+
+    /// 大きな速度の表示
+    private var speedView: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            Text(Display.kmh(recorder.speedMS))
+                .font(.system(size: 72, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .foregroundStyle(recorder.speedEstimated ? .secondary : .primary)
+            VStack(alignment: .leading, spacing: 0) {
+                if recorder.speedEstimated {
+                    Text("推定").font(.caption.bold()).foregroundStyle(.orange)
+                }
+                Text("km/h").font(.title3).foregroundStyle(.secondary)
+            }
+        }
+    }
 
     private func stat(_ title: String, _ value: String) -> some View {
         VStack(spacing: 2) {
