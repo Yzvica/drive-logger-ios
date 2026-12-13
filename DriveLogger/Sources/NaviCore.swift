@@ -105,6 +105,8 @@ struct NaviLine {
     let times: [Double]
     /// times が地図の見積もり(出発日時・自分の走行ログの速さ)か
     let timesFromMap: Bool
+    /// 線の上のカーブ(半径が NaviCurve.findRadius 以下の所。交差点で曲がる所・高速道路・一般道の区間は除く)
+    private(set) var curves: [NaviCurve] = []
 
     var length: Double { acc.last ?? 0 }
     /// 全体の秒数
@@ -127,6 +129,19 @@ struct NaviLine {
             self.times = NaviLine.defaultTimes(acc: acc, free: free, exp: exp)
             timesFromMap = false
         }
+        // 交差点で曲がる案内の所のカーブは出さない(道なりで道の名前が変わるだけの所は出す)
+        let skipAt = self.steps.filter { $0.kind != "arrive" && ($0.kind != "road" || abs($0.angle) >= 25) }.map(\.at)
+        curves = NaviCurve.find(pts: pts, acc: acc, skip: free + exp, skipAt: skipAt)
+    }
+
+    /// m より先(m がカーブの中ならそのカーブ)の、案内に出すカーブ。within m より先なら nil
+    func nextCurve(after m: Double, within: Double = 600) -> NaviCurve? {
+        curves.first { $0.end > m && $0.shown }.flatMap { $0.start - m <= within ? $0 : nil }
+    }
+
+    /// カーブ c のすぐ後(出口から gap m 以内)に続く、案内に出すカーブ(S字・つづら折り)
+    func curve(after c: NaviCurve, gap: Double = 150) -> NaviCurve? {
+        curves.first { $0.start >= c.end - 1 && $0.shown }.flatMap { $0.start - c.end <= gap ? $0 : nil }
     }
 
     /// 地図の見積もりが無いときの秒数: 高速道路 80km/h・一般道(点線)25km/h・ほか 38km/h
@@ -299,6 +314,129 @@ struct NaviLine {
             if hi > lo, let r = search(lo..<hi), r.1 < 60 { return r.0 }
         }
         return search(0..<segs, earliest: near == nil)?.0
+    }
+}
+
+/// コースの上のカーブ(山道で次のカーブの半径と目安の速さを画面に出す)。
+/// 地図の道筋の点(曲がり角の点)ごとの向きの変わり方から半径を求める。点が 1 つずつの角でなく、
+/// 30m 以上の長さで向きの変わった量を見るので、道のデータの点の細かさに左右されにくい
+struct NaviCurve: Equatable {
+    /// 入口・出口・いちばんきつい所(線の最初からの距離 m)
+    var start: Double
+    var end: Double
+    var apex: Double
+    /// 曲がる量(度。右がプラス)
+    var angle: Double
+    /// いちばんきつい所の半径(m)
+    var radius: Double
+
+    /// 目安の速さで回ったときの横G。区間採点のカーブの「小ささ」はこれ以下で満点(SegmentEval の size 0.15〜0.35G)、
+    /// 運転評価がカーブとして数え始めるのもこの横G(SegmentEval の curveG)
+    static let targetG = 0.15
+    /// カーブとして拾う半径(これより緩い所は道なり)
+    static let findRadius = 250.0
+    /// 画面に出す半径(これより緩いカーブは出さない)
+    static let showRadius = 150.0
+    /// 半径を測る長さ(m)。点の受け持つ長さがこれより短いときは、前後の点まで広げて測る
+    static let window = 15.0
+    /// 曲がる量がこれより小さいものはカーブとしない(度)
+    static let minAngle = 20.0
+    /// 交差点などの案内からこの距離以内のカーブは出さない(m)
+    static let skipNear = 40.0
+
+    var isRight: Bool { angle > 0 }
+    /// 画面に出すか
+    var shown: Bool { radius <= NaviCurve.showRadius }
+
+    /// 横G g で半径 r を回る速さ(km/h)
+    static func speed(radius r: Double, g: Double = targetG) -> Double {
+        (g * 9.80665 * r).squareRoot() * 3.6
+    }
+
+    /// 画面に出す目安の速さ(km/h。5 km/h 刻みで切り下げ、最低 10)
+    var targetKmh: Int { max(10, Int(NaviCurve.speed(radius: radius) / 5) * 5) }
+
+    /// 画面に出す半径(100m 未満は 5m、以上は 10m 刻み)
+    var radiusLabel: String {
+        let step = radius < 100 ? 5.0 : 10.0
+        return "R\(Int(max(step, (radius / step).rounded() * step)))"
+    }
+
+    /// 「右カーブ R45」
+    var label: String { "\(isRight ? "右" : "左")カーブ \(radiusLabel)" }
+
+    /// 線の点からカーブを探す。skip の区間の中と、skipAt(交差点の案内の所)の近くのものは除く
+    static func find(pts: [GeoPoint], acc: [Double], skip: [ClosedRange<Double>] = [], skipAt: [Double] = []) -> [NaviCurve] {
+        let n = pts.count
+        guard n >= 3 else { return [] }
+        // 点ごとの向きの変わり(ラジアン。右がプラス)と、その点が受け持つ長さ(前後の線の半分ずつ)
+        var turn = [Double](repeating: 0, count: n)
+        var len = [Double](repeating: 0, count: n)
+        var prev: Int? = nil
+        for k in 1..<(n - 1) {
+            let a = prev ?? k - 1
+            guard acc[k] - acc[a] > 0.5, acc[k + 1] - acc[k] > 0.5 else { continue }
+            turn[k] = angleDiff(geoBearing(pts[k], pts[k + 1]), geoBearing(pts[a], pts[k])) * .pi / 180
+            // 前後の線の短いほう(まっすぐな長い線とつながる端の点が、長い線の分まで受け持たないように)
+            len[k] = min(acc[k] - acc[a], acc[k + 1] - acc[k])
+            prev = k
+        }
+        // 点ごとの半径: 向きの変わりを、その点の受け持つ長さで割る。長さが window m に足りなければ、近いほうの隣の点から
+        // 足りない長さの割合だけ向きの変わりを足す(点の間が細かい所で、1 つの点の小さなずれを急なカーブと取り違えないように)
+        var radius = [Double](repeating: .infinity, count: n)
+        var sign = [Double](repeating: 0, count: n)
+        for k in 1..<(n - 1) where len[k] > 0 && turn[k] != 0 {
+            var lo = k, hi = k
+            var l = len[k], t = turn[k]
+            while l < window - 1e-9 {
+                let left = lo > 1 ? acc[k] - acc[lo - 1] : Double.infinity
+                let right = hi < n - 2 ? acc[hi + 1] - acc[k] : Double.infinity
+                if left == .infinity && right == .infinity { break }
+                let j: Int
+                if left <= right { lo -= 1; j = lo } else { hi += 1; j = hi }
+                guard len[j] > 0 else { continue }
+                let f = min(1, (window - l) / len[j])
+                l += len[j] * f
+                t += turn[j] * f
+            }
+            if abs(t) > 1e-6 {
+                radius[k] = l / abs(t)
+                sign[k] = t > 0 ? 1 : -1
+            }
+        }
+        // 半径が findRadius 以下で向きが同じ点をつなぐ(間の 20m 以内のまっすぐな所はつなぐ)
+        var out: [NaviCurve] = []
+        var k = 1
+        while k < n - 1 {
+            guard radius[k] <= findRadius else { k += 1; continue }
+            let s = sign[k]
+            var first = k, last = k
+            var j = k + 1
+            while j < n - 1 {
+                if radius[j] <= findRadius && sign[j] == s {
+                    last = j
+                } else if acc[j] - acc[last] > 20 || (radius[j] <= findRadius && sign[j] != s) {
+                    break
+                }
+                j += 1
+            }
+            k = last + 1
+            var ang = 0.0
+            var apex = first
+            for i in first...last {
+                ang += turn[i]
+                if radius[i] < radius[apex] { apex = i }
+            }
+            let deg = ang * 180 / .pi
+            guard abs(deg) >= minAngle, deg * s > 0 else { continue }
+            // 入口・出口は端の点から半分の線まで(長いまっすぐな線が続くときは window の半分まで)
+            let c = NaviCurve(start: acc[first] - min(len[first], window) / 2, end: acc[last] + min(len[last], window) / 2,
+                              apex: acc[apex], angle: deg, radius: radius[apex])
+            if skip.contains(where: { $0.contains(c.apex) }) { continue }
+            if skipAt.contains(where: { $0 >= c.start - skipNear && $0 <= c.end + skipNear }) { continue }
+            out.append(c)
+        }
+        return out
     }
 }
 

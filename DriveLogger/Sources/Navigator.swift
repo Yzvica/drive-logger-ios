@@ -145,6 +145,25 @@ struct NaviBanner: Equatable {
     var lanes: [NaviLaneMark] = []
     /// その次の案内(「その先」)。無ければ text が空
     var then = NaviThen()
+    /// 次のカーブ(山道で半径と目安の速さを出す)。600m 先までに無ければ nil
+    var curve: NaviCurveMark?
+}
+
+/// 画面に出す次のカーブ
+struct NaviCurveMark: Equatable {
+    var icon: String
+    /// 「右カーブ R45」
+    var title: String
+    /// 目安の速さ(km/h)
+    var kmh: Int
+    /// カーブの入口までの距離(「120 m」。カーブの中なら「いま」)
+    var distance: String
+    /// きつさ(0 = R60 より緩い、1 = R30〜60、2 = R30 以下)。色を変える
+    var level: Int
+    /// 近いのに目安より 5km/h 以上速い
+    var fast: Bool
+    /// すぐ後に続くカーブ(「続いて 左 R30」)。無ければ空
+    var then: String
 }
 
 /// 車線1本の矢印と、この案内で使える車線か
@@ -605,7 +624,27 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
                 b.then = NaviThen(icon: Navigator.icon(n), text: n.kind == "arrive" ? arriveText : n.text, gap: NaviSpeech.label(max(0, n.at - s.at)))
             }
         }
+        if detour == nil, !b.offRoute, engine.joined, !engine.arrived, !engine.wrongWay, let p = engine.progress {
+            b.curve = Navigator.curveMark(course, at: p, speed: location?.speed ?? -1)
+        }
         if b != banner { banner = b }
+    }
+
+    /// 次のカーブの表示。p はコースの上の位置(m)、speed は今の速さ(m/s。わからなければ負)
+    static func curveMark(_ line: NaviLine, at p: Double, speed: Double) -> NaviCurveMark? {
+        guard let c = line.nextCurve(after: p) else { return nil }
+        let d = max(0, c.start - p)
+        let a = abs(c.angle)
+        let icon = a >= 150 ? (c.isRight ? "arrow.uturn.right" : "arrow.uturn.left")
+            : a >= 60 ? (c.isRight ? "arrow.turn.up.right" : "arrow.turn.up.left")
+            : (c.isRight ? "arrow.up.right" : "arrow.up.left")
+        let level = c.radius <= 30 ? 2 : c.radius <= 60 ? 1 : 0
+        let fast = speed >= 0 && d <= 200 && speed * 3.6 >= Double(c.targetKmh + 5)
+        var then = ""
+        if let n = line.curve(after: c) {
+            then = "続いて \(n.isRight ? "右" : "左") \(n.radiusLabel)・\(n.targetKmh)"
+        }
+        return NaviCurveMark(icon: icon, title: c.label, kmh: c.targetKmh, distance: d < 1 ? "いま" : NaviSpeech.label(d), level: level, fast: fast, then: then)
     }
 
     /// これから進むコースの先 3km の線。50m 以上進んだら作り直す

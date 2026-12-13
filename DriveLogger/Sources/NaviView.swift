@@ -172,6 +172,28 @@ struct NaviRunView: View {
                 .background(b.detour ? Color(red: 0.32, green: 0.12, blue: 0.4) : Color(red: 0.02, green: 0.25, blue: 0.14))
             }
 
+            // 次のカーブ(山道)。半径と、区間採点のカーブが満点になる横G 0.15G で回れる速さの目安
+            if let c = b.curve {
+                HStack(spacing: 8) {
+                    Image(systemName: c.icon).font(.system(size: 22, weight: .bold)).frame(width: 30)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(c.title).font(.headline).lineLimit(1).minimumScaleFactor(0.7)
+                        if !c.then.isEmpty {
+                            Text(c.then).font(.caption).foregroundStyle(.white.opacity(0.85)).lineLimit(1).minimumScaleFactor(0.7)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    VStack(alignment: .trailing, spacing: 0) {
+                        Text("目安 \(c.kmh) km/h").font(.title3.bold()).monospacedDigit()
+                            .foregroundStyle(c.fast ? Color.yellow : Color.white)
+                        Text(c.distance).font(.caption).monospacedDigit().foregroundStyle(.white.opacity(0.85))
+                    }
+                }
+                .padding(.horizontal, 16).padding(.vertical, 6)
+                .foregroundStyle(.white)
+                .background(c.level == 2 ? Color(red: 0.62, green: 0.22, blue: 0.08) : c.level == 1 ? Color(red: 0.55, green: 0.38, blue: 0.05) : Color(red: 0.2, green: 0.3, blue: 0.4))
+            }
+
             NaviMapView(course: navi.course, detour: navi.detourLine, ahead: navi.ahead, location: navi.location, zoomDownIn: AppSettings.shared.oneFingerZoomDownIn)
                 .ignoresSafeArea(edges: .horizontal)
 
