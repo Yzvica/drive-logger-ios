@@ -33,7 +33,7 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published private(set) var speedEstimated = false
     /// 画面の上に少しのあいだ出す知らせ(「音を鳴らさない」設定のときの代わり)
     @Published private(set) var notice: (text: String, at: Date)?
-    /// 速度の推定に使う、ひとつ前の位置
+    /// 速度の推定に使う、ひとつ前の位置(この3つは位置のスレッドの中だけで使う)
     private var prevForSpeed: CLLocation?
     private var estimatedSpeed: Double = 0
     /// いま速度を推定している途中か(推定値を location.csv の speed_est_ms 列にも書く)
@@ -65,7 +65,12 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
     /// motionQueue の中だけで使う
     private var coach: LiveCoach?
 
-    private let location = CLLocationManager()
+    /// 位置はメインスレッドではなく専用のスレッドで受け取る(画面が固まっても記録が続く)。
+    /// location の設定・開始・停止もこのスレッドで行う
+    private let locThread: LocationThread
+    private let location: CLLocationManager
+    /// 位置のスレッドの中だけで使う「記録中か」(メインの isRecording とは別に持つ)
+    private var locRecording = false
     private let motion = CMMotionManager()
     private let altimeter = CMAltimeter()
     private let motionQueue = OperationQueue()
@@ -77,8 +82,15 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
     private var motionCSV: AppendFile?
     private var pressureCSV: AppendFile?
     private var meta: SessionMeta?
+    /// 位置のスレッドの中だけで使う
     private var lastGood: CLLocation?
-    private var lastLocation: CLLocation?
+    /// 最後に来た位置(目印を付けるときにメインスレッドから読むので、鍵をかけて読み書きする)
+    private var lastLocation: CLLocation? {
+        get { lastLocationLock.lock(); defer { lastLocationLock.unlock() }; return _lastLocation }
+        set { lastLocationLock.lock(); _lastLocation = newValue; lastLocationLock.unlock() }
+    }
+    private var _lastLocation: CLLocation?
+    private let lastLocationLock = NSLock()
     private var lastUIUpdate: TimeInterval = 0
     /// G円だけを 10 Hz で動かすための最後の時刻(LiveG)
     private var lastLiveGUpdate: TimeInterval = 0
@@ -101,15 +113,22 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
     private var pending = PendingUI()
 
     private override init() {
+        // 作ったスレッドの RunLoop に位置が届くので、位置のスレッドの上で作る
+        let thread = LocationThread()
+        locThread = thread
+        location = thread.sync { CLLocationManager() }
         super.init()
-        location.delegate = self
-        location.desiredAccuracy = kCLLocationAccuracyBestForNavigation
-        location.distanceFilter = kCLDistanceFilterNone
-        location.activityType = .automotiveNavigation
-        location.pausesLocationUpdatesAutomatically = false
         motionQueue.maxConcurrentOperationCount = 1
         motionQueue.qualityOfService = .userInitiated
-        authorization = location.authorizationStatus
+        let loc = location
+        authorization = locThread.sync {
+            loc.delegate = self
+            loc.desiredAccuracy = kCLLocationAccuracyBestForNavigation
+            loc.distanceFilter = kCLDistanceFilterNone
+            loc.activityType = .automotiveNavigation
+            loc.pausesLocationUpdatesAutomatically = false
+            return loc.authorizationStatus
+        }
     }
 
     // MARK: - 開始・停止
@@ -139,22 +158,20 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         coachState = CoachState()
         pending = PendingUI()
         altitudeM = nil
-        prevForSpeed = nil
-        estimatedSpeed = 0
-        estimating = false
         speedEstimated = false
-        location.activityType = mode.activityType
         if keepingAliveForUpload {
             keepingAliveForUpload = false
             keepAliveDeadline?.cancel()
             keepAliveDeadline = nil
         }
         restoreRecordingAccuracy()
-        if location.authorizationStatus == .notDetermined {
-            location.requestWhenInUseAuthorization()
-        } else if location.authorizationStatus == .authorizedWhenInUse {
-            // 画面を消しても続けるには「常に許可」が要る
-            location.requestAlwaysAuthorization()
+        locThread.async {
+            if self.location.authorizationStatus == .notDetermined {
+                self.location.requestWhenInUseAuthorization()
+            } else if self.location.authorizationStatus == .authorizedWhenInUse {
+                // 画面を消しても続けるには「常に許可」が要る
+                self.location.requestAlwaysAuthorization()
+            }
         }
 
         let now = Date()
@@ -187,7 +204,6 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         }
 
         meta = m
-        lastGood = nil
         lastLocation = nil
         LogStore.shared.save(m)
         current = m
@@ -196,10 +212,17 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         updateIdleTimer()
         startGPSWatch()
 
-        location.allowsBackgroundLocationUpdates = true
-        location.showsBackgroundLocationIndicator = true
-        location.startUpdatingLocation()
-        location.startUpdatingHeading()
+        locThread.async {
+            self.lastGood = nil
+            self.prevForSpeed = nil
+            self.estimatedSpeed = 0
+            self.estimating = false
+            self.locRecording = true
+            self.location.allowsBackgroundLocationUpdates = true
+            self.location.showsBackgroundLocationIndicator = true
+            self.location.startUpdatingLocation()
+            self.location.startUpdatingHeading()
+        }
         startMotion(hz: m.motionHz, uptimeToUnix: uptimeToUnix)
         startAltimeter(uptimeToUnix: uptimeToUnix)
         // 雨雲レーダー(ネットにつながっているときだけ取れる)。飛行機では取らない
@@ -242,14 +265,20 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     func stop() {
         guard isRecording else { return }
-        location.stopUpdatingHeading()
+        // 位置のスレッドで受け取り中の位置を書き終えてから閉じる(この後の io.sync より前に書き込みが並ぶ)
+        locThread.sync {
+            self.locRecording = false
+            self.location.stopUpdatingHeading()
+        }
         if AppSettings.shared.autoUpload {
             // 送り終えるまでは、精度を落とした位置の更新を続けてアプリを起こしておく。
             // 止めるとすぐに眠ってしまい、画面を消したときにテザリングで送れない
             beginUploadKeepAlive()
         } else {
-            location.stopUpdatingLocation()
-            location.allowsBackgroundLocationUpdates = false
+            locThread.async {
+                self.location.stopUpdatingLocation()
+                self.location.allowsBackgroundLocationUpdates = false
+            }
         }
         motion.stopDeviceMotionUpdates()
         altimeter.stopRelativeAltitudeUpdates()
@@ -304,10 +333,12 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     private func beginUploadKeepAlive() {
         keepingAliveForUpload = true
-        location.desiredAccuracy = kCLLocationAccuracyThreeKilometers
-        location.distanceFilter = 500
-        location.allowsBackgroundLocationUpdates = true
-        location.startUpdatingLocation()
+        locThread.async {
+            self.location.desiredAccuracy = kCLLocationAccuracyThreeKilometers
+            self.location.distanceFilter = 500
+            self.location.allowsBackgroundLocationUpdates = true
+            self.location.startUpdatingLocation()
+        }
         keepAliveDeadline?.cancel()
         let item = DispatchWorkItem { [weak self] in self?.endUploadKeepAlive() }
         keepAliveDeadline = item
@@ -320,15 +351,20 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
         keepingAliveForUpload = false
         keepAliveDeadline?.cancel()
         keepAliveDeadline = nil
-        location.stopUpdatingLocation()
-        location.allowsBackgroundLocationUpdates = false
+        locThread.async {
+            self.location.stopUpdatingLocation()
+            self.location.allowsBackgroundLocationUpdates = false
+        }
         restoreRecordingAccuracy()
     }
 
     private func restoreRecordingAccuracy() {
-        location.desiredAccuracy = kCLLocationAccuracyBestForNavigation
-        location.distanceFilter = kCLDistanceFilterNone
-        location.activityType = mode.activityType
+        let type = mode.activityType
+        locThread.async {
+            self.location.desiredAccuracy = kCLLocationAccuracyBestForNavigation
+            self.location.distanceFilter = kCLDistanceFilterNone
+            self.location.activityType = type
+        }
     }
 
     // MARK: - 目印と動画の同期
@@ -358,19 +394,24 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     // MARK: - 位置
 
+    // 位置の通知は位置のスレッド(locThread)に届く
+
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-        authorization = manager.authorizationStatus
-        if isRecording && manager.authorizationStatus == .authorizedWhenInUse {
+        let status = manager.authorizationStatus
+        if locRecording && status == .authorizedWhenInUse {
             manager.requestAlwaysAuthorization()
         }
+        DispatchQueue.main.async { self.authorization = status }
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         for loc in locations { handle(loc) }
     }
 
+    /// 位置のスレッドで呼ばれる。ファイルへの書き込みは io に並べ、画面の値だけメインスレッドに渡す
+    /// (メインスレッドが固まっていても、位置は location.csv と GPX に書かれ続ける)
     private func handle(_ loc: CLLocation) {
-        guard isRecording, loc.horizontalAccuracy >= 0 else { return }
+        guard locRecording, loc.horizontalAccuracy >= 0 else { return }
         lastLocation = loc
         let t = loc.timestamp.timeIntervalSince1970
         let speed = loc.speed >= 0 ? loc.speed : nil
