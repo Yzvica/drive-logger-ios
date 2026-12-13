@@ -80,6 +80,8 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
     private var lastGood: CLLocation?
     private var lastLocation: CLLocation?
     private var lastUIUpdate: TimeInterval = 0
+    /// G円だけを 10 Hz で動かすための最後の時刻(LiveG)
+    private var lastLiveGUpdate: TimeInterval = 0
     private var lastMetaSave: TimeInterval = 0
 
     /// 画面に出す値は、ここにためて 1 秒に 1 回だけまとめて出す(メインスレッドで使う)。
@@ -576,7 +578,13 @@ final class Recorder: NSObject, ObservableObject, CLLocationManagerDelegate {
             let dot = a.x * g.x + a.y * g.y + a.z * g.z
             let hx = a.x - dot * g.x, hy = a.y - dot * g.y, hz = a.z - dot * g.z
             let hg = (hx * hx + hy * hy + hz * hz).squareRoot()
-            // 画面の横 G と G の点は、ためておいて 1 秒ごとに出す(publishUI)
+            // G円の点だけは 10 Hz で別に出す(LiveG。G円の部品だけが描き直されるので、画面全体は重くならない)
+            if dm.timestamp - self.lastLiveGUpdate >= LiveG.interval, let cs = self.coach?.state, cs.ready {
+                self.lastLiveGUpdate = dm.timestamp
+                let lon = cs.lonG, lat = cs.latG
+                DispatchQueue.main.async { LiveG.shared.set(lonG: lon, latG: lat) }
+            }
+            // 画面の横 G と点数などは、ためておいて 1 秒ごとに出す(publishUI)
             if dm.timestamp - self.lastUIUpdate > 0.5 {
                 self.lastUIUpdate = dm.timestamp
                 let cs = self.coach?.state

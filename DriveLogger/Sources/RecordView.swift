@@ -45,7 +45,7 @@ struct RecordView: View {
             if recorder.isRecording && mode.isCar {
                 // 車の記録中は G円と速度を横に並べ、スクロールせずに両方見えるようにする
                 HStack(alignment: .center, spacing: 12) {
-                    GDot(lonG: recorder.coachState.lonG, latG: recorder.coachState.latG, ready: recorder.coachState.ready)
+                    LiveGDot(ready: recorder.coachState.ready)
                         .frame(width: 112, height: 112)
                     speedView
                         .frame(maxWidth: .infinity)
