@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // 運転評価の表示(記録画面・ログの一覧・ログの詳細で使う)
 
@@ -304,11 +305,15 @@ struct SegmentRow: View {
 /// 記録中に出す、G の点・直近 5 分の点数・出来事の回数
 struct CoachPanel: View {
     let state: CoachState
+    /// G の点もここに出すか(記録画面では速度の横に出すので false)
+    var showDot = true
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
-            GDot(lonG: state.lonG, latG: state.latG, ready: state.ready)
-                .frame(width: 104, height: 104)
+            if showDot {
+                GDot(lonG: state.lonG, latG: state.latG, ready: state.ready)
+                    .frame(width: 104, height: 104)
+            }
             VStack(alignment: .leading, spacing: 4) {
                 if !state.ready {
                     Text("車の向きを合わせています").font(.subheadline.bold())
@@ -358,11 +363,52 @@ struct CoachPanel: View {
     }
 }
 
+/// 記録中の G円の点を 10 Hz で動かすための値。Recorder(画面全体が見ている)とは別にして、
+/// 変わったときに描き直すのは G円の部品(LiveGDot)だけにする。
+/// 画面に G円が出ていないとき・アプリが前に無いときは値を変えない(描き直しを起こさない)
+final class LiveG: ObservableObject {
+    static let shared = LiveG()
+    /// 点を動かす間隔(秒)。LiveCoach の 10 Hz の箱と同じ
+    static let interval = 0.1
+    /// これより小さい変化では描き直さない(G)
+    static let minStep = 0.003
+
+    @Published private(set) var lonG = 0.0
+    @Published private(set) var latG = 0.0
+    /// G円を出している部品の数(メインスレッドだけで触る)
+    private var viewers = 0
+
+    func appear() { viewers += 1 }
+    func disappear() { viewers = max(0, viewers - 1) }
+
+    /// メインスレッドで呼ぶ
+    func set(lonG: Double, latG: Double) {
+        guard viewers > 0, UIApplication.shared.applicationState == .active else { return }
+        guard abs(lonG - self.lonG) >= LiveG.minStep || abs(latG - self.latG) >= LiveG.minStep else { return }
+        self.lonG = lonG
+        self.latG = latG
+    }
+}
+
+/// 記録画面の G円(10 Hz で点が動く)
+struct LiveGDot: View {
+    let ready: Bool
+    @ObservedObject private var g = LiveG.shared
+
+    var body: some View {
+        GDot(lonG: g.lonG, latG: g.latG, ready: ready, step: LiveG.interval)
+            .onAppear { g.appear() }
+            .onDisappear { g.disappear() }
+    }
+}
+
 /// G の点。上が減速、下が加速、左右は体が押される向き。内側の円が 0.15G、外側が急な操作の境目(DriveEval.harshG)
 struct GDot: View {
     let lonG: Double
     let latG: Double
     let ready: Bool
+    /// 点を次の位置へ動かすアニメーションの秒数(値が来る間隔に合わせると、止まらずに動いて見える)
+    var step = 0.2
     static let fullG = 0.4
 
     var body: some View {
@@ -388,7 +434,8 @@ struct GDot: View {
                     Circle().fill(mag >= DriveEval.harshG ? Color.red : mag >= 0.15 ? Color.yellow : Color.green)
                         .frame(width: 16, height: 16)
                         .position(p)
-                        .animation(.linear(duration: 0.2), value: lonG)
+                        .animation(.linear(duration: step), value: lonG)
+                        .animation(.linear(duration: step), value: latG)
                 }
             }
         }
