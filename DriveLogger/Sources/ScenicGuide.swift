@@ -148,6 +148,8 @@ final class ScenicGuide: ObservableObject {
                 "t": (t * 10).rounded() / 10, "lat": loc.coordinate.latitude, "lon": loc.coordinate.longitude,
                 "id": h.spot.id, "name": h.spot.name, "kind": h.spot.kind, "side": h.dir.side, "clock": h.dir.clock,
                 "window": h.dir.window, "km": (h.d / 100).rounded() / 10, "visible_m": Int(h.visibleM.rounded()),
+                // スポットの位置(動画のスキンが、今の位置と向きから方向・距離を毎フレーム計算し直すため)
+                "slat": (h.spot.lat * 1e6).rounded() / 1e6, "slon": (h.spot.lon * 1e6).rounded() / 1e6,
             ]
             if let e = h.spot.ele { o["ele"] = e }
             if let w = h.spot.wiki { o["wiki"] = w }
