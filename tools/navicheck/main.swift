@@ -115,11 +115,77 @@ func drive(_ line: NaviLine, v: Double, noGps: ClosedRange<Double>? = nil, detou
     return d
 }
 
+/// 東へ 300m まっすぐ → 半径 r で右へ turn 度 → 300m まっすぐ の線。曲がる所の点の間は chord m(0 なら、地図が線を間引く 3m のずれになる間)
+func arcLine(radius r: Double, turn: Double = 90, chord: Double = 0, steps: [NaviLine.Step] = []) -> NaviLine {
+    let lat0 = 35.0, lon0 = 139.0
+    let kx = 111_320 * cos(lat0 * .pi / 180), ky = 110_950.0
+    var xy: [(Double, Double)] = [(0, 0), (300, 0)]
+    // 中心は (300, -r)。向きは東(方位 90)から右へ回る
+    let c = chord > 0 ? chord : 2 * (2 * r * 3 - 9).squareRoot()
+    let k = max(1, Int((r * turn * .pi / 180 / c).rounded(.up)))
+    for i in 1...k {
+        let a = turn * .pi / 180 * Double(i) / Double(k)
+        xy.append((300 + r * sin(a), -r + r * cos(a)))
+    }
+    let h = (90 + turn) * .pi / 180
+    let last = xy[xy.count - 1]
+    xy.append((last.0 + 300 * sin(h), last.1 + 300 * cos(h)))
+    let pts = xy.map { GeoPoint(lat: lat0 + $0.1 / ky, lon: lon0 + $0.0 / kx) }
+    var all = steps
+    all.append(NaviLine.Step(at: 99_999, kind: "arrive", angle: 0, text: "目的地", road: ""))
+    return NaviLine(pts: pts, steps: all)
+}
+for (r, chord) in [(15.0, 0.0), (30.0, 0.0), (60.0, 0.0), (120.0, 0.0), (200.0, 0.0), (20.0, 4.0), (50.0, 8.0), (100.0, 25.0)] {
+    let line = arcLine(radius: r, chord: chord)
+    let c = line.curves.first
+    let ok = line.curves.count == 1 && c.map { abs($0.radius - r) <= r * 0.12 && (r > 150 || abs($0.angle - 90) < 8) && $0.isRight && $0.apex > 290 && $0.apex < 300 + r * 1.6 + 10 } == true
+    check("カーブの半径 R\(Int(r))(点の間 \(chord > 0 ? "\(Int(chord))m" : "間引き"))", ok, line.curves.map { String(format: "%@ %.1fm %.0f度 %.0f〜%.0f", $0.label, $0.radius, $0.angle, $0.start, $0.end) }.joined(separator: " / "))
+}
+do {
+    // 目安の速さ: 横G 0.15 で回る速さを 5km/h 刻みで切り下げ
+    let c = NaviCurve(start: 0, end: 10, apex: 5, angle: 90, radius: 50)
+    check("カーブの目安の速さ", c.targetKmh == 30 && NaviCurve(start: 0, end: 1, apex: 0, angle: -90, radius: 15).targetKmh == 15 && c.label == "右カーブ R50", "\(c.targetKmh) km/h \(c.label)")
+    // 緩いカーブ(R200)は拾うが画面には出さない
+    let wide = arcLine(radius: 200)
+    check("緩いカーブは出さない", wide.curves.count == 1 && wide.nextCurve(after: 0) == nil, "\(wide.curves.count)")
+    // 交差点で曲がる案内の所はカーブにしない
+    let corner = arcLine(radius: 15, steps: [NaviLine.Step(at: 323, kind: "turn", angle: 90, text: "右折", road: "")])
+    check("交差点はカーブにしない", corner.curves.isEmpty, "\(corner.curves.count)")
+    // 次のカーブ: 600m より先は出さない、中にいるあいだは出す、過ぎたら出さない
+    let line = arcLine(radius: 30)
+    let cv = line.curves[0]
+    check("次のカーブ", line.nextCurve(after: 0) != nil && line.nextCurve(after: cv.apex)?.apex == cv.apex && line.nextCurve(after: cv.end + 1) == nil && line.nextCurve(after: 0, within: 200) == nil,
+          String(format: "%.0f〜%.0f", cv.start, cv.end))
+    // 高速道路・一般道の区間のカーブは出さない
+    let pts = line.pts
+    let onExp = NaviLine(pts: pts, steps: [], exp: [0...line.length])
+    check("高速道路のカーブは出さない", onExp.curves.isEmpty, "\(onExp.curves.count)")
+    // S 字: 右 R30 → 左 R30 が続くとき、続くカーブを出す
+    let kx = 111_320 * cos(35.0 * .pi / 180), ky = 110_950.0
+    var xy: [(Double, Double)] = [(0, 0), (300, 0)]
+    for i in 1...12 { let a = Double.pi / 2 * Double(i) / 12; xy.append((300 + 30 * sin(a), -30 + 30 * cos(a))) }
+    // 南向きになったところから左へ 90 度(中心は (330 + 30, -30))
+    for i in 1...12 { let a = Double.pi / 2 * Double(i) / 12; xy.append((360 - 30 * cos(a), -30 - 30 * sin(a))) }
+    xy.append((660, -60))
+    let s = NaviLine(pts: xy.map { GeoPoint(lat: 35 + $0.1 / ky, lon: 139 + $0.0 / kx) }, steps: [])
+    let first = s.nextCurve(after: 0)
+    let then = first.flatMap { s.curve(after: $0) }
+    check("S字カーブ", s.curves.count == 2 && first?.isRight == true && then?.isRight == false, s.curves.map { String(format: "%@ %.0f〜%.0f", $0.label, $0.start, $0.end) }.joined(separator: " / "))
+}
+
 for name in ["exp", "free"] {
     let url = URL(fileURLWithPath: args[1]).appendingPathComponent("\(name).json")
     guard let data = try? Data(contentsOf: url), let g = try? JSONDecoder().decode(NaviGuideData.self, from: data), let line = NaviLine(guide: g) else {
         check("\(name) 読み込み", false, url.path)
         continue
+    }
+    // 山道のカーブ: 下道のみ(静岡県道389号などのつづら折り)はきついカーブが多い。高速道路の区間は出さない
+    let shown = line.curves.filter(\.shown)
+    if name == "free" {
+        check("free 山道のカーブ", shown.count > 500 && shown.filter { $0.radius <= 30 }.count > 100 && !shown.contains { $0.radius < 4 } && zip(line.curves, line.curves.dropFirst()).allSatisfy { $0.0.end <= $0.1.start + 0.5 },
+              "出すカーブ \(shown.count)・R30 以下 \(shown.filter { $0.radius <= 30 }.count)・最小 R\(Int(shown.map(\.radius).min() ?? 0))")
+    } else {
+        check("exp 高速道路のカーブは出さない", !shown.contains { c in line.exp.contains { $0.contains(c.apex) } }, "出すカーブ \(shown.count)")
     }
     check("\(name) 長さ", abs(line.length - g.length) < g.length * 0.01, "\(Int(line.length)) m / 地図 \(Int(g.length)) m")
     // 所要時間の見積もりが無い古いデータは、道の種類の目安(高速 80・下道 38km/h)。高速ありは約4時間、下道のみは9時間台

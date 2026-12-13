@@ -61,7 +61,7 @@ enum HelpTopic: String, CaseIterable, Identifiable, Hashable {
         case .ride: return "バス タクシー 手持ち ポケット 固定 参考値 姿勢"
         case .logs: return "移動手段を直す 分ける はさみ 再生 リプレイ グラフ 削除 天気 ファイル 共有 トンネル"
         case .upload: return "自動 Wi-Fi テザリング モバイル 未送信 MiniPC Tailscale Google ドライブ _drivelog"
-        case .navi: return "コース 受け取る 案内 声 音量 音楽を小さく 外れた 逆 戻りました 到着 道なり Apple 経路 一般道 トンネル CarPlay"
+        case .navi: return "コース 受け取る 案内 声 音量 音楽を小さく 外れた 逆 戻りました 到着 道なり Apple 経路 一般道 トンネル CarPlay カーブ 半径 目安 速さ 山道"
         case .scenic: return "車窓 山 名所 城 寺 神社 塔 ダム 湖 左 右 何時 見える 標高 見通し 電車 scenic"
         case .info: return "雨雲レーダー ナウキャスト アメダス 気温 風 予測"
         case .trouble: return "止まる 落ちた 通知 位置情報 常に 送れない GPS 精度 評価できない"
@@ -712,6 +712,7 @@ private struct HelpNavi: View {
         Section {
             HelpItem(title: "上の帯の色", text: "緑=コースを案内中、紫=Apple の経路で案内中(コースに戻る道・スタート地点までの道・一般道の区間)、赤=コースから外れた・逆向きに進んでいる。")
             HelpItem(title: "地図の線", text: "青=コース、黄=これから進むコースの先3km(進む向きが分かるように)、紫=Apple の経路。")
+            HelpItem(title: "カーブの段", text: "コースの先 600m までに半径150m 以下のカーブがあると、地図の上に「右カーブ R45・目安 30 km/h」と入口までの距離を出します(カーブの中は「いま」)。半径はコースの道の形から求めた、いちばんきつい所の値です。目安は横G 0.15G で回れる速さで、運転評価の区間採点でカーブの「小ささ」が満点になり、酔いにくい速さです。カーブの手前で減速を終え、ハンドルはゆっくり切ってください。色は R30 以下が赤茶、R60 以下が黄土。目安より 5 km/h 以上速いまま 200m 以内に近づくと目安が黄色になります。すぐ後に続くカーブ(S字・つづら折り)は「続いて 左 R30・20」のように出します。高速道路と一般道(点線)の区間、交差点で曲がる所は出しません。声では言いません。")
             HelpItem(title: "下の段", text: "残りの距離、次の経由地までの距離、いまの道、現在地の住所(300m 動くか2分ごとに更新)。")
             HelpItem(title: "スピーカーのボタン", text: "声の大きさ(iPhone の音量に対する割合)、話すあいだ音楽を小さくするか、声を出さないか、を変えます。")
         } header: {
