@@ -256,7 +256,8 @@ struct NaviLine {
     /// 位置に近い線上の点。near(前回の距離)があればその前後を先に探し、heading(進む向き)と逆向きの所は避ける。
     /// near がない(最初の位置)ときは、いちばん近い所と大差ない(+40m 以内)なかでいちばん手前を選ぶ。
     /// 出発と到着が同じ周回コースで、家の前で始めたのに到着の所と取り違えないように
-    func match(_ p: GeoPoint, heading: Double?, near: Double?) -> Match? {
+    /// before があれば、線の最初からその距離までの所だけを探す(near が無いときの探し方)
+    func match(_ p: GeoPoint, heading: Double?, near: Double?, before: Double? = nil) -> Match? {
         guard pts.count >= 2 else { return nil }
         let cosLat = cos(p.lat * .pi / 180)
         func search(_ range: Range<Int>, earliest: Bool = false) -> (Match, Double)? {
@@ -298,7 +299,15 @@ struct NaviLine {
             while hi < segs && acc[hi] <= n + 3000 { hi += 1 }
             if hi > lo, let r = search(lo..<hi), r.1 < 60 { return r.0 }
         }
-        return search(0..<segs, earliest: near == nil)?.0
+        var end = segs
+        if let b = before { while end > 1 && acc[end - 1] >= b { end -= 1 } }
+        return search(0..<end, earliest: near == nil)?.0
+    }
+
+    /// 出発と到着が近い(1km 以内)周回コース
+    var isLoop: Bool {
+        guard let a = pts.first, let b = pts.last else { return false }
+        return geoDistance(a, b) < 1000
     }
 }
 
@@ -432,10 +441,15 @@ final class NaviEngine {
     func update(_ p: GeoPoint, speed: Double, heading: Double?, hAcc: Double, time: Double) -> [String] {
         var out: [String] = []
         let h = speed > 2 ? heading : nil
-        guard var m = line.match(p, heading: h, near: progress) else { return out }
+        // 周回コースで、まだ前半にいて(始めたばかりも)出発点の近く(3km 以内)にいるときは、前半だけから探す。
+        // 行きと帰りが同じ道だと、出発点へ向かう向き(帰りと同じ向き)で走ったときや始めた場所で、帰りの線に付いて
+        // 「到着まであと少し」「復路」になってしまうため。前半に付けば、逆向きなら逆向きと知らせる
+        let early = (progress ?? 0) < line.length / 2
+        let before: Double? = early && line.isLoop && line.pts.first.map({ geoDistance(p, $0) < 3000 }) == true ? line.length / 2 : nil
+        guard var m = line.match(p, heading: h, near: progress, before: before) else { return out }
         // match は逆向きの所を避けるので、くねくね道では逆向きに走ると少し離れた別の所(向きの合う所)に付いてしまう。
         // いちばん近い所が逆向きで、向きの合う所よりずっと近ければ、逆向きに走っているとみなす
-        if let hh = h, !m.against, let q = line.match(p, heading: nil, near: progress), q.off < 25, m.off > q.off + 25,
+        if let hh = h, !m.against, let q = line.match(p, heading: nil, near: progress, before: before), q.off < 25, m.off > q.off + 25,
            abs(angleDiff(hh, line.bearing(at: q.at))) > 120 {
             m = q
             m.against = true
