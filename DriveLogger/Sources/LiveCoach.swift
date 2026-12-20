@@ -44,6 +44,10 @@ final class LiveCoach {
     static let axesSamples = 30
     /// 重力の向きがこれより動いたら、端末を付け直したとみて向き合わせをやり直す
     static let remountDeg = 12.0
+    /// 上向きを決める 1 秒ほどの間に、重力の向きがこれより動いたら(手で持っている)数え直す
+    static let steadyDeg = 5.0
+    /// 走りだす前に、止まっている間の重力の向きがこれより変わっていたら、走りだした時の向きで上向きを決め直す
+    static let departDeg = 1.0
     /// 区間ごとの採点: 直近 segWindowS 秒を segEveryS 秒ごとに採点し、終わってから segSettleS 秒たった区間を出す
     static let segWindowS = 60.0
     static let segEveryS = 1.0
@@ -58,6 +62,8 @@ final class LiveCoach {
     private var gSum = Vec3(0, 0, 0)
     private var gCount = 0
     private var gEMA: Vec3?
+    /// 止まっている間の重力(上向きを走りだす時の向きで決め直すのに使う)
+    private var gStop: Vec3?
     private var up: Vec3?
     private var e1 = Vec3(1, 0, 0), e2 = Vec3(0, 1, 0)
 
@@ -130,7 +136,17 @@ final class LiveCoach {
         if let sp = speed { kmh = sp * 3.6 }
         guard let sp = speed else { prevFix = nil; return }
         defer { prevFix = (t, sp); h1Sum = 0; h2Sum = 0; hCount = 0 }
-        guard up != nil, let p = prevFix, (0.5...2.0).contains(t - p.t), max(p.sp, sp) >= 2.0, hCount >= 5 else { return }
+        guard let u = up, let p = prevFix, (0.5...2.0).contains(t - p.t), max(p.sp, sp) >= 2.0, hCount >= 5 else { return }
+        // 走りだした最初の組。記録を始めてから走りだすまで(何分でも)の間に端末を置き直していたら、
+        // 止まっている間の最後の向きで上向きを決め直す(この組は前の軸で集めたので使わない)
+        if nSamples == 0, let gs = gStop {
+            let u2 = E.norm(-gs)
+            if E.dot(u2, u) < cos(LiveCoach.departDeg * .pi / 180) {
+                setUp(u2)
+                NSLog("走りだす前に端末の向きが変わっていたので、上向きを決め直しました")
+                return
+            }
+        }
         let y = (sp - p.sp) / (t - p.t) / E.G0
         let h1 = h1Sum / Double(hCount), h2 = h2Sum / Double(hCount)
         s11 += h1 * h1; s12 += h1 * h2; s22 += h2 * h2
@@ -144,6 +160,10 @@ final class LiveCoach {
 
     private func trackGravity(_ g: Vec3) {
         if up == nil {
+            // 手で持って動かしている間の重力は使わない(集めている間に向きが steadyDeg より変わったら数え直す)
+            if gCount > 0, E.dot(E.norm(gSum), E.norm(g)) < cos(LiveCoach.steadyDeg * .pi / 180) {
+                gSum = Vec3(0, 0, 0); gCount = 0
+            }
             gSum += g
             gCount += 1
             if gCount >= 100 { setUp(E.norm(-gSum / Double(gCount))) }
@@ -151,6 +171,8 @@ final class LiveCoach {
         }
         let ema = (gEMA ?? g) * 0.99 + g * 0.01
         gEMA = ema
+        // まだ走りだしていない間は、止まっている時の重力を追いかけておく
+        if nSamples == 0 && kmh < E.stopMaxKmh { gStop = ema }
         if let u = up, E.dot(E.norm(-ema), u) < cos(LiveCoach.remountDeg * .pi / 180) {
             resetAxes()
             NSLog("端末の向きが変わったので、向き合わせをやり直します")
@@ -167,7 +189,7 @@ final class LiveCoach {
 
     private func resetAxes() {
         up = nil; fwd = nil; left = nil
-        gSum = Vec3(0, 0, 0); gCount = 0; gEMA = nil
+        gSum = Vec3(0, 0, 0); gCount = 0; gEMA = nil; gStop = nil
         s11 = 0; s12 = 0; s22 = 0; t1 = 0; t2 = 0; sy = 0; syy = 0; sh1 = 0; sh2 = 0
         nSamples = 0
         state.ready = false
