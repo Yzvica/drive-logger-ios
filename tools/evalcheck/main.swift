@@ -110,4 +110,59 @@ for w in ws where w.startUnix > (readyAt ?? .infinity) + 2 {
 if let s = coach.state.recentScore {
     print("   記録中: 直近 5 分の点数 \(s)(走り終えたあとの点数 \(got.score))")
 }
+
+// 記録を始めてから 10 分以上止まったままのとき: 最初の 1 分は手に持って動かし、
+// そのあと元の向きから 9°(付け直しとみなす 12° より小さい)ずれた所に置いたまま 10 分止まり、
+// 置き直して(元の向き)走りだす。それでも走りだしてからの加減速で向きが分かること
+func rotate(_ v: Vec3, _ axis: Vec3, _ deg: Double) -> Vec3 {
+    let k = DriveEval.norm(axis), th = deg * .pi / 180
+    return v * cos(th) + DriveEval.cross(k, v) * sin(th) + k * (DriveEval.dot(k, v) * (1 - cos(th)))
+}
+let g0 = mot[0].g
+let tilt = DriveEval.norm(DriveEval.cross(g0, Vec3(1, 0, 0)))
+let idleS = 660.0
+var idleMot: [DriveEval.Mot] = []
+var idleLocs: [DriveEval.Loc] = []
+var ti = t0 - idleS
+var seed: UInt64 = 1
+func noise() -> Double { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Double(seed >> 11) / Double(1 << 53) - 0.5 }
+while ti < t0 - 0.02 {
+    let held = ti < t0 - idleS + 60
+    let g: Vec3
+    if held {
+        // 手で持っている: 向きが 30° ほどの幅でゆっくり揺れる
+        let ph = (ti - (t0 - idleS)) * 0.7
+        g = rotate(rotate(g0, tilt, 30 + 20 * sin(ph)), Vec3(0, 0, 1), 25 * cos(ph * 1.3))
+    } else if ti < t0 - 5 {
+        g = rotate(g0, tilt, 9)
+    } else {
+        g = g0
+    }
+    let amp = held ? 0.05 : 0.002
+    idleMot.append(DriveEval.Mot(t: ti, a: Vec3(noise() * amp, noise() * amp, noise() * amp), g: g,
+                                 r: Vec3(noise() * amp, noise() * amp, noise() * amp), q: nil))
+    if idleLocs.last.map({ ti - $0.t >= 1 }) ?? true {
+        idleLocs.append(DriveEval.Loc(t: ti, la: locs[0].la, lo: locs[0].lo, sp: 0, cs: nil))
+    }
+    ti += 0.04
+}
+let coach2 = LiveCoach()
+var readyAt2: Double?
+li = 0
+let locs2 = idleLocs + locs, mot2 = idleMot + mot
+for m in mot2 {
+    while li < locs2.count && locs2[li].t <= m.t {
+        let l = locs2[li]
+        coach2.addLocation(t: l.t, lat: l.la, lon: l.lo, speed: l.sp, accuracy: 5)
+        li += 1
+    }
+    coach2.addMotion(t: m.t, a: m.a, g: m.g, r: m.r)
+    if readyAt2 == nil && coach2.state.ready { readyAt2 = m.t }
+}
+if let r2 = readyAt2, let r1 = readyAt, r2 - r1 <= 15 {
+    print("OK 記録中(11 分止まってから走りだす): 向きが分かった時刻 走行の +\(String(format: "%.1f", r2 - t0)) 秒(止まらない場合 +\(String(format: "%.1f", r1 - t0)) 秒)")
+} else {
+    print("NG 記録中(11 分止まってから走りだす): 向きが分かった時刻 \(readyAt2.map { String(format: "+%.1f", $0 - t0) } ?? "なし")")
+    failed = true
+}
 exit(failed ? 1 : 0)
