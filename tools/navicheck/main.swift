@@ -57,6 +57,19 @@ do {
     let far = said.first { $0.contains("右折、国道1号") } ?? ""
     check("車線と「その先」を言う", far.contains("いちばん右の車線です") && far.contains("その先、左折、国道2号"), far)
 }
+do {
+    // 圏外で戻る道を出せないとき: 進む向きから見たコースの方向と距離
+    let here = GeoPoint(lat: 43.5, lon: 144.5)
+    let east = GeoPoint(lat: 43.5, lon: 144.5 + 1500 / (111_320 * cos(43.5 * .pi / 180)))
+    let h = { (heading: Double?) in NaviSpeech.courseHint(from: here, to: east, heading: heading) }
+    check("コースの方向", h(0) == "コースは右、直線で1.5キロです" && h(90) == "コースは前、直線で1.5キロです" && h(180) == "コースは左、直線で1.5キロです"
+        && h(315) == "コースは右うしろ、直線で1.5キロです" && h(271) == "コースはうしろ、直線で1.5キロです" && h(nil) == "コースは東の方角、直線で1.5キロです", h(315))
+    // 30 秒おきに頼み直して全部だめでも、言うのは最初と 2 分おきだけ。戻れば最初から
+    var n = NoRouteNotice()
+    let times = stride(from: 0.0, through: 300, by: 30).filter { n.failed(at: $0, hint: "x") != nil }
+    n.reset()
+    check("圏外の知らせを繰り返さない", times == [0, 120, 240] && n.failed(at: 310, hint: "x")?.contains("電波") == true, "\(times)")
+}
 check("時間の書き方", NaviSpeech.durationLabel(35 * 60) == "35分" && NaviSpeech.durationLabel(125 * 60) == "2時間05分", NaviSpeech.durationLabel(125 * 60))
 do {
     // 東へ 2km の線(1km ごとの点)。地図の見積もり(ts)があればそれを使い、無ければ道の種類の目安
