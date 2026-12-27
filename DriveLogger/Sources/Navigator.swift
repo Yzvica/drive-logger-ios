@@ -229,6 +229,12 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
     private var spoke = false
     /// スタート地点までの道を探せなかったと言ったか(何度も言わない)
     private var toStartFailSaid = false
+    /// コースに戻る道を探せなかったときの知らせ
+    private var noRoute = NoRouteNotice()
+    /// 戻る道を探せなかった(圏外など)。次に探せるかコースに戻るまで、画面にコースの方向を出す
+    private var backFailed = false
+    /// 経路を探せなかったと言った一般道の区間(始めの距離)
+    private var freeFailSaid = Set<Int>()
     /// ahead を作ったときのコースの距離
     private var aheadFrom: Double?
     private let geocoder = CLGeocoder()
@@ -257,6 +263,9 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         detourTargetAt = nil
         freeRequested = []
         toStartFailSaid = false
+        noRoute.reset()
+        backFailed = false
+        freeFailSaid = []
         aheadFrom = nil
         ahead = []
         spoke = false
@@ -300,6 +309,12 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         guard loc.timestamp.timeIntervalSinceNow > -15 else { return }
         location = loc
         updateAddress(loc)
+        defer {
+            if !engine.offRoute {
+                noRoute.reset()
+                backFailed = false
+            }
+        }
         let p = GeoPoint(lat: loc.coordinate.latitude, lon: loc.coordinate.longitude)
         let heading: Double? = loc.course >= 0 ? loc.course : nil
         let t = loc.timestamp.timeIntervalSince1970
@@ -438,12 +453,22 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.requesting = false
-                guard self.active else { return }
+                // 電波が弱いと返事が遅い。待っているあいだに案内を終えた・コースに戻った・一般道の区間を過ぎたなら使わない
+                guard self.active, self.engine === engine, self.stillNeeded(kind) else { return }
                 guard let route = Navigator.pick(res?.routes ?? [], heading: heading) else {
                     NSLog("Apple の経路を取れません: \(String(describing: err))")
                     // 一般道の区間は、電波が戻ったら頼み直す(20 秒おき)
-                    if case .free(let f) = kind { self.freeRequested.remove(Int(f.lowerBound)) }
-                    if case .back = kind { self.say(["戻る道を探せませんでした。コースに向かってください"]) }
+                    if case .free(let f) = kind {
+                        self.freeRequested.remove(Int(f.lowerBound))
+                        if self.detour == nil, self.freeFailSaid.insert(Int(f.lowerBound)).inserted {
+                            self.say(["電波が届かないか、一般道の経路を探せません。地図の青い線に沿って進んでください"])
+                        }
+                    }
+                    // 前に探せた経路があれば(そこからも外れて頼み直した)、それを出したまま
+                    if case .back = kind, self.detour == nil {
+                        self.backFailed = true
+                        if let text = self.noRoute.failed(at: Date().timeIntervalSince1970, hint: self.courseHint() ?? "コースに向かってください") { self.say([text]) }
+                    }
                     if case .toStart(let at) = kind, !self.toStartFailSaid {
                         self.toStartFailSaid = true
                         self.say([at > 0 ? "コースまでの道を探せませんでした。地図の青い線に向かってください" : "スタート地点までの道を探せませんでした。地図の旗に向かってください"])
@@ -455,6 +480,8 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
                 self.detourKind = kind
                 self.detourLine = line
                 self.detourTargetAt = targetAt
+                self.noRoute.reset()
+                self.backFailed = false
                 var intro: String
                 switch kind {
                 case .back: intro = "コースに戻る道を案内します"
@@ -471,6 +498,24 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
                 self.updateBanner()
             }
         }
+    }
+
+    /// 頼んだ経路が、返事の来た今もまだ要るか
+    private func stillNeeded(_ kind: DetourKind) -> Bool {
+        guard let engine else { return false }
+        switch kind {
+        case .back: return engine.offRoute
+        case .free(let f): return engine.offRoute || (engine.progress ?? 0) < f.upperBound - 30
+        case .toStart: return !engine.joined
+        }
+    }
+
+    /// 今の位置から見た、コースに戻る所の方向と距離
+    private func courseHint() -> String? {
+        guard let course, let engine, let loc = location else { return nil }
+        let to = course.point(at: Navigator.backTarget(course, progress: engine.progress ?? 0, loc: loc))
+        return NaviSpeech.courseHint(from: GeoPoint(lat: loc.coordinate.latitude, lon: loc.coordinate.longitude), to: to,
+                                     heading: loc.course >= 0 && loc.speed > 2 ? loc.course : nil)
     }
 
     /// コースに戻る所(コースの距離 m)。外れる前にいた所の 300m〜5km 先のうち、
@@ -601,8 +646,13 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
             b.text = requesting ? "戻る道を探しています" : "道と逆の向きに進んでいます"
         } else if b.offRoute {
             b.icon = "exclamationmark.triangle.fill"
-            b.text = requesting ? "戻る道を探しています" : engine.wrongWay ? "コースと逆の向きに進んでいます" : "コースから外れています"
+            b.text = requesting && !backFailed ? "戻る道を探しています" : engine.wrongWay ? "コースと逆の向きに進んでいます" : "コースから外れています"
             b.distance = NaviSpeech.label(engine.offDistance)
+            // 圏外などで戻る道を出せないあいだは、コースの方向と距離を出し続ける
+            if backFailed, let hint = courseHint() {
+                b.text = hint
+                b.distance = ""
+            }
         } else if let at = joinAt, detour == nil {
             b.icon = "flag.fill"
             b.text = requesting ? "道を探しています" : at > 0 ? "コースに向かってください" : "スタート地点に向かってください"

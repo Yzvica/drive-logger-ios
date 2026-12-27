@@ -483,7 +483,21 @@ enum NaviSpeech {
         return names[k]
     }
 
-    /// 画面に出す距離
+    /// 進む向き(heading)から見た、方位 bearing の方向(「前」「右前」「右」「右うしろ」「うしろ」…)
+    static func side(_ bearing: Double, from heading: Double) -> String {
+        let names = ["前", "右前", "右", "右うしろ", "うしろ", "左うしろ", "左", "左前"]
+        let d = (angleDiff(bearing, heading) + 360).truncatingRemainder(dividingBy: 360)
+        return names[Int(((d + 22.5) / 45).rounded(.down)) % 8]
+    }
+
+    /// 電波が届かず戻る道を出せないときに、コースのある方向と直線の距離を言う(「コースは右うしろ、直線で1.5キロです」)。
+    /// 止まっていて向きがわからないときは方角で言う
+    static func courseHint(from here: GeoPoint, to target: GeoPoint, heading: Double?) -> String {
+        let b = geoBearing(here, target)
+        let dir = heading.map { side(b, from: $0) } ?? "\(compass(b))の方角"
+        return "コースは\(dir)、直線で\(distance(geoDistance(here, target)))です"
+    }
+
     /// 秒を「2時間05分」「35分」にする
     static func durationLabel(_ sec: Double) -> String {
         let m = max(0, Int((sec / 60).rounded()))
@@ -501,10 +515,32 @@ enum NaviSpeech {
         return f.string(from: t) + "着"
     }
 
+    /// 画面に出す距離
     static func label(_ m: Double) -> String {
         if m >= 1000 { return String(format: m >= 10_000 ? "%.0f km" : "%.1f km", m / 1000) }
         return "\(Int((m / 10).rounded() * 10)) m"
     }
+}
+
+/// 戻る道を探せない(圏外など)ときに、いつ何を言うか。30 秒おきの頼み直しのたびに同じことを言わない
+struct NoRouteNotice {
+    /// 同じ外れのあいだに、方向と距離を言い直す間隔(秒)
+    static let interval = 120.0
+    private var last: Double?
+
+    /// 探せなかったとき。言う文(言わないときは nil)。hint は NaviSpeech.courseHint
+    mutating func failed(at time: Double, hint: String) -> String? {
+        guard let l = last else {
+            last = time
+            return "電波が届かないか、戻る道を探せません。\(hint)"
+        }
+        guard time - l >= NoRouteNotice.interval else { return nil }
+        last = time
+        return hint
+    }
+
+    /// コースに戻った・道を探せた
+    mutating func reset() { last = nil }
 }
 
 /// 線に沿った案内。位置を渡すたびに、読み上げる文を返す
