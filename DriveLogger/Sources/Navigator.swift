@@ -475,7 +475,9 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
                     }
                     return
                 }
-                let line = Navigator.line(of: route)
+                let goal: String
+                if case .toStart(let at) = kind { goal = at > 0 ? "コースに乗る所" : "スタート地点" } else { goal = "コースに戻る所" }
+                let line = Navigator.line(of: route, goal: goal)
                 self.detour = NaviEngine(line: line, isDetour: true)
                 self.detourKind = kind
                 self.detourLine = line
@@ -569,7 +571,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
     }
 
     /// Apple の経路を、案内する線にする(手順の文は日本語の「右折して…」など)
-    private static func line(of route: MKRoute) -> NaviLine {
+    private static func line(of route: MKRoute, goal: String) -> NaviLine {
         let n = route.polyline.pointCount
         let mp = route.polyline.points()
         var pts: [GeoPoint] = []
@@ -582,7 +584,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         var at = 0.0
         for s in route.steps {
             let text = s.instructions.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !text.isEmpty && at > 0 {
+            if !text.isEmpty && at > 0 && !NaviSpeech.isAppleArrival(text) {
                 let angle = Navigator.appleAngle(text)
                 steps.append(NaviLine.Step(at: at, kind: "apple", angle: angle, text: text, road: s.notice ?? ""))
             }
@@ -591,7 +593,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         if pts.count < 2, let first = pts.first { pts.append(first) }
         let len = zip(pts, pts.dropFirst()).reduce(0.0) { $0 + geoDistance($1.0, $1.1) }
         steps.removeAll { $0.at >= len - 25 }
-        steps.append(NaviLine.Step(at: len, kind: "arrive", angle: 0, text: "コースに戻る所", road: ""))
+        steps.append(NaviLine.Step(at: len, kind: "arrive", angle: 0, text: goal, road: ""))
         // 各点までの時間は、Apple の見積もり(expectedTravelTime)を道のりで配る
         var times: [Double] = [0]
         var d = 0.0

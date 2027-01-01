@@ -476,6 +476,10 @@ enum NaviSpeech {
         return "\(Int(max(step, (m / step).rounded() * step)))メートル"
     }
 
+    /// Apple の経路の手順のうち、終わりに着いたことを言うもの(「目的地に到着」「目的地は左側です」)。
+    /// 経路の終わりはコースに戻る所なので、読むと走っている途中で目的地に着いたように聞こえる(2027-01-01 の走行)
+    static func isAppleArrival(_ text: String) -> Bool { text.contains("目的地") }
+
     /// 方角(北・北東…)
     static func compass(_ bearing: Double) -> String {
         let names = ["北", "北東", "東", "南東", "南", "南西", "西", "北西"]
@@ -708,6 +712,9 @@ final class NaviEngine {
         return announce(speed: lastSpeed)
     }
 
+    /// 線の終わりの呼び方。Apple の経路の終わりはコースに戻る所などで、目的地ではない
+    private func goalText(_ s: NaviLine.Step) -> String { isDetour && !s.text.isEmpty ? s.text : "目的地" }
+
     /// 次の案内までの距離に応じて読み上げる
     private func announce(speed v: Double) -> [String] {
         guard let p = progress, !arrived else { return [] }
@@ -746,7 +753,7 @@ final class NaviEngine {
         said[nextIndex] = stage
         var text: String
         if s.kind == "arrive" {
-            text = stage == 3 ? "まもなく目的地です" : "\(NaviSpeech.distance(d))先、目的地です"
+            text = (stage == 3 ? "まもなく" : "\(NaviSpeech.distance(d))先、") + "\(goalText(s))です"
         } else {
             text = (stage == 3 ? "まもなく、" : "\(NaviSpeech.distance(d))先、") + s.text
             // 車線がわかれば、遠く・近くの読み上げで使う車線を言う(前もって車線を移れるように)
@@ -758,7 +765,7 @@ final class NaviEngine {
                 let gap = n.at - s.at
                 if gap < (stage == 3 ? 400 : 200) {
                     let soon = gap < 100 ? "すぐ" : ""
-                    text += n.kind == "arrive" ? "。その先\(soon)、目的地です" : "。その先\(soon)、\(n.text)"
+                    text += n.kind == "arrive" ? "。その先\(soon)、\(goalText(n))です" : "。その先\(soon)、\(n.text)"
                     if gap < 200 { said[nextIndex + 1] = max(said[nextIndex + 1], 2) }
                 }
             }
