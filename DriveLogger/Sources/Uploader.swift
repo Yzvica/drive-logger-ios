@@ -73,6 +73,10 @@ final class Uploader: ObservableObject {
         LogStore.shared.reload()
         let targets = LogStore.shared.unsent
         guard !targets.isEmpty, let base = AppSettings.shared.baseURL else {
+            // 送り終えた走行でも、あとから送るようにしたファイル(車窓スポット・ナビの記録)が残っていれば送る
+            if AppSettings.shared.baseURL != nil && !(!manual && AppSettings.shared.uploadWifiOnly && cellular) {
+                Task { await self.sendLateFiles() }
+            }
             Recorder.shared.endUploadKeepAlive()
             return
         }
@@ -117,6 +121,7 @@ final class Uploader: ObservableObject {
                 }
                 self.endBackgroundTask()
             }
+            if failed == nil { await self.sendLateFiles() }
         }
     }
 
@@ -182,6 +187,39 @@ final class Uploader: ObservableObject {
             }
             if name != "meta.json" {
                 meta.rawSent.append(name)
+                LogStore.shared.save(meta)
+            }
+        }
+    }
+
+    /// 送るようにしたのが後からのファイル。これより前の版で送り終えた走行では、端末に残ったままになっている
+    /// (車窓スポットの scenic.jsonl は、DriveLog が AviUtl の動画に出すのに使う)
+    static let lateFiles = ["scenic.jsonl", NaviLog.fileName]
+    private var lateBusy = false
+
+    /// 送り終えた走行のうち、lateFiles がまだ送っていないものを送る(1回送れば rawSent に入るので、次からは何もしない)
+    func sendLateFiles() async {
+        let go: Bool = await MainActor.run {
+            guard !lateBusy, !isUploading, !Recorder.shared.isRecording else { return false }
+            lateBusy = true
+            return true
+        }
+        guard go else { return }
+        defer { Task { @MainActor in self.lateBusy = false } }
+        guard online, let base = AppSettings.shared.baseURL else { return }
+        let metas = await MainActor.run { LogStore.shared.sessions }
+        // 古い走行は PC で old\ に移してあることが多いので、30 日以内の走行だけ(そこに1ファイルだけのフォルダを作らないため)
+        let since = Date().addingTimeInterval(-30 * 86400)
+        for m in metas where m.start > since && m.rawSent.contains("meta.json") && m.modeChangePending != true && m.resetPending != true {
+            for name in Self.lateFiles where !m.rawSent.contains(name) {
+                let file = LogStore.shared.dir(m.id).appendingPathComponent(name)
+                guard FileManager.default.fileExists(atPath: file.path) else { continue }
+                var c = URLComponents(url: base.appendingPathComponent("api/rawlog"), resolvingAgainstBaseURL: false)!
+                c.queryItems = [URLQueryItem(name: "session", value: m.id), URLQueryItem(name: "file", value: name)]
+                if !m.travelMode.isCar { c.queryItems?.append(URLQueryItem(name: "kind", value: "trip")) }
+                guard (try? await send(file: file, to: c.url!, method: "PUT")) != nil else { return } // つながらなければ次の機会に
+                var meta = LogStore.shared.load(m.id) ?? m
+                if !meta.rawSent.contains(name) { meta.rawSent.append(name) }
                 LogStore.shared.save(meta)
             }
         }
