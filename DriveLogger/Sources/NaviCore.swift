@@ -476,6 +476,10 @@ enum NaviSpeech {
         return "\(Int(max(step, (m / step).rounded() * step)))メートル"
     }
 
+    /// Apple の経路の手順のうち、終わりに着いたことを言うもの(「目的地に到着」「目的地は左側です」)。
+    /// 経路の終わりはコースに戻る所なので、読むと走っている途中で目的地に着いたように聞こえる(2027-01-01 の走行)
+    static func isAppleArrival(_ text: String) -> Bool { text.contains("目的地") }
+
     /// 方角(北・北東…)
     static func compass(_ bearing: Double) -> String {
         let names = ["北", "北東", "東", "南東", "南", "南西", "西", "北西"]
@@ -541,6 +545,45 @@ struct NoRouteNotice {
 
     /// コースに戻った・道を探せた
     mutating func reset() { last = nil }
+}
+
+/// 走行フォルダに残すナビの動きの記録(Navigator が書く)
+enum NaviLog {
+    static let fileName = "navi.jsonl"
+}
+
+/// コースに戻る道を頼み直すときの、戻る先と知らせ方。
+/// 戻る道に従わず別の道で先へ向かっているとき、外れた所のすぐ先へ戻そうとし続けると「Uターンしてください」を
+/// 30 秒おきに繰り返す(2027-01-01 観音崎からの帰り: 約5分で8回)。頼み直すたびに、戻る先を先へずらす
+struct BackPolicy {
+    /// 最初に頼むときの、戻る先(外れた所からの距離 m)
+    static let first = 300.0
+    private static let steps = [first, 1500, 4000, 8000, 15000]
+    /// 知らせ(Uターン・探し直し)を繰り返す間隔(秒)
+    static let interval = 120.0
+    private var tries = 0
+    private var last: Double?
+
+    /// 次に頼む戻る先。外れた所からこの距離より先にする。次の経由地(nextVia m 先)は、4 回目までは飛ばさない
+    func skip(nextVia: Double?) -> Double {
+        let s = BackPolicy.steps[min(tries, BackPolicy.steps.count - 1)]
+        if tries < 4, let v = nextVia { return min(s, max(BackPolicy.first, v)) }
+        return s
+    }
+
+    mutating func tried() { tries += 1 }
+
+    /// 経路を探せたとき、知らせを言うか
+    mutating func shouldSay(at time: Double) -> Bool {
+        if let l = last, time - l < BackPolicy.interval { return false }
+        last = time
+        return true
+    }
+
+    mutating func reset() {
+        tries = 0
+        last = nil
+    }
 }
 
 /// 線に沿った案内。位置を渡すたびに、読み上げる文を返す
@@ -708,6 +751,9 @@ final class NaviEngine {
         return announce(speed: lastSpeed)
     }
 
+    /// 線の終わりの呼び方。Apple の経路の終わりはコースに戻る所などで、目的地ではない
+    private func goalText(_ s: NaviLine.Step) -> String { isDetour && !s.text.isEmpty ? s.text : "目的地" }
+
     /// 次の案内までの距離に応じて読み上げる
     private func announce(speed v: Double) -> [String] {
         guard let p = progress, !arrived else { return [] }
@@ -746,7 +792,7 @@ final class NaviEngine {
         said[nextIndex] = stage
         var text: String
         if s.kind == "arrive" {
-            text = stage == 3 ? "まもなく目的地です" : "\(NaviSpeech.distance(d))先、目的地です"
+            text = (stage == 3 ? "まもなく" : "\(NaviSpeech.distance(d))先、") + "\(goalText(s))です"
         } else {
             text = (stage == 3 ? "まもなく、" : "\(NaviSpeech.distance(d))先、") + s.text
             // 車線がわかれば、遠く・近くの読み上げで使う車線を言う(前もって車線を移れるように)
@@ -758,7 +804,7 @@ final class NaviEngine {
                 let gap = n.at - s.at
                 if gap < (stage == 3 ? 400 : 200) {
                     let soon = gap < 100 ? "すぐ" : ""
-                    text += n.kind == "arrive" ? "。その先\(soon)、目的地です" : "。その先\(soon)、\(n.text)"
+                    text += n.kind == "arrive" ? "。その先\(soon)、\(goalText(n))です" : "。その先\(soon)、\(n.text)"
                     if gap < 200 { said[nextIndex + 1] = max(said[nextIndex + 1], 2) }
                 }
             }

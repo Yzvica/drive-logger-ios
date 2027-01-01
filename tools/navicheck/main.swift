@@ -70,6 +70,19 @@ do {
     n.reset()
     check("圏外の知らせを繰り返さない", times == [0, 120, 240] && n.failed(at: 310, hint: "x")?.contains("電波") == true, "\(times)")
 }
+do {
+    // 戻る道に従わずに走り続けると、戻る先を先へずらし、知らせは2分おきにする
+    var b = BackPolicy()
+    var skips: [Double] = []
+    for _ in 0..<6 { skips.append(b.skip(nextVia: nil)); b.tried() }
+    check("戻る先をずらす", skips == [300, 1500, 4000, 8000, 15000, 15000], "\(skips)")
+    b.reset()
+    var capped: [Double] = []
+    for _ in 0..<5 { capped.append(b.skip(nextVia: 2500)); b.tried() }
+    check("次の経由地はすぐには飛ばさない", capped == [300, 1500, 2500, 2500, 15000], "\(capped)")
+    let said = stride(from: 0.0, through: 270, by: 30).filter { b.shouldSay(at: $0) }
+    check("戻る道の知らせを繰り返さない", said == [0, 120, 240], "\(said)")
+}
 check("時間の書き方", NaviSpeech.durationLabel(35 * 60) == "35分" && NaviSpeech.durationLabel(125 * 60) == "2時間05分", NaviSpeech.durationLabel(125 * 60))
 do {
     // 東へ 2km の線(1km ごとの点)。地図の見積もり(ts)があればそれを使い、無ければ道の種類の目安
@@ -354,6 +367,28 @@ if let data = try? Data(contentsOf: URL(fileURLWithPath: args[1]).appendingPathC
             m += 12
         }
         check("逆向き 直したら戻る", !course.wrongWay && !course.offRoute && again.contains("コースに戻りました") && again.contains { $0.contains(s.text) }, again.joined(separator: " | "))
+    }
+}
+// Apple の経路(コースに戻る道)の終わりを「目的地」と言わない
+do {
+    check("Apple の到着の手順", NaviSpeech.isAppleArrival("目的地に到着") && !NaviSpeech.isAppleArrival("右折して国道16号に入る"), "")
+    let a = GeoPoint(lat: 35.4, lon: 139.5), b = GeoPoint(lat: 35.41, lon: 139.5)
+    let len = geoDistance(a, b)
+    for goal in ["コースに戻る所", "スタート地点"] {
+        let line = NaviLine(pts: [a, b], steps: [
+            NaviLine.Step(at: len - 120, kind: "apple", angle: 90, text: "右折", road: ""),
+            NaviLine.Step(at: len, kind: "arrive", angle: 0, text: goal, road: ""),
+        ])
+        let e = NaviEngine(line: line, isDetour: true)
+        var said: [String] = []
+        var m = 0.0
+        var t = 0.0
+        while m <= len {
+            said += e.update(line.point(at: m), speed: 12, heading: 0, hAcc: 8, time: t)
+            m += 12
+            t += 1
+        }
+        check("Apple の経路の終わり \(goal)", e.arrived && said.contains { $0.contains(goal) } && !said.contains { $0.contains("目的地") }, said.joined(separator: " | "))
     }
 }
 exit(failed ? 1 : 0)

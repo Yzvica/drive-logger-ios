@@ -200,7 +200,10 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
     @Published private(set) var address = ""
     /// 声を出さない
     @Published var muted = false {
-        didSet { if muted { queue.async { self.synth.stopSpeaking(at: .immediate) } } }
+        didSet {
+            log("mute", ["on": muted])
+            if muted { queue.async { self.synth.stopSpeaking(at: .immediate) } }
+        }
     }
 
     private enum DetourKind {
@@ -213,7 +216,14 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
     }
 
     private let manager = CLLocationManager()
-    private let synth = AVSpeechSynthesizer()
+    /// 読み上げ(queue の中でだけ使う。止まったままになったら作り直す)
+    private var synth = AVSpeechSynthesizer()
+    /// 最後に読み上げが進んだ時刻(queue の中でだけ使う)
+    private var speechMoved = Date.distantPast
+    /// 最後に読み上げを頼んだ時刻(queue の中でだけ使う)
+    private var speechAsked = Date.distantPast
+    /// 走行フォルダの navi.jsonl への書き込み
+    private let logQueue = DispatchQueue(label: "navi-log", qos: .utility)
     /// 読み上げとオーディオの切り替えはこの順番待ちで(メインスレッドを止めない)
     private let queue = DispatchQueue(label: "navi-speech", qos: .userInitiated)
     private var engine: NaviEngine?
@@ -222,6 +232,8 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
     /// Apple の経路で行く先(コースの距離 m)。残りの時間を「経路の残り + そこからのコースの時間」で出す
     private var detourTargetAt: Double?
     private var requesting = false
+    /// 頼んでいる Apple の経路。返事が来ないままのことがあるので、40 秒で取りやめて頼み直す
+    private var directions: MKDirections?
     private var lastRequest = Date.distantPast
     /// Apple の経路を頼んだ一般道の区間(始めの距離)
     private var freeRequested = Set<Int>()
@@ -231,6 +243,8 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
     private var toStartFailSaid = false
     /// コースに戻る道を探せなかったときの知らせ
     private var noRoute = NoRouteNotice()
+    /// コースに戻る道の頼み直し(戻る先を先へずらす・同じ知らせを繰り返さない)
+    private var back = BackPolicy()
     /// 戻る道を探せなかった(圏外など)。次に探せるかコースに戻るまで、画面にコースの方向を出す
     private var backFailed = false
     /// 経路を探せなかったと言った一般道の区間(始めの距離)
@@ -261,9 +275,13 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         detourKind = nil
         detourLine = nil
         detourTargetAt = nil
+        directions?.cancel()
+        directions = nil
+        requesting = false
         freeRequested = []
         toStartFailSaid = false
         noRoute.reset()
+        back.reset()
         backFailed = false
         freeFailSaid = []
         aheadFrom = nil
@@ -312,6 +330,8 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         defer {
             if !engine.offRoute {
                 noRoute.reset()
+                // 外れて戻る道の案内中でなければ(一般道の区間の経路は、コースに乗ったままでも頼み直す)
+                if detour == nil { back.reset() }
                 backFailed = false
             }
         }
@@ -380,6 +400,12 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
 
     /// コースから外れた・一般道の区間が近いときに、Apple の経路を頼む
     private func planDetour() {
+        if requesting, Date().timeIntervalSince(lastRequest) > 40 {
+            log("timeout", [:])
+            directions?.cancel()
+            directions = nil
+            requesting = false
+        }
         guard let engine, let course, !requesting else { return }
         // 始めたときにコースから離れている: スタート地点(遠くから途中で始め直したときは、近いコースの所)まで Apple の経路で
         if !engine.joined, let a = engine.approach {
@@ -433,7 +459,10 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         case .back:
             // コースの先で、いま進んでいる向きの先にいちばん近い所へ戻る(後ろへ戻るとUターンになるため)。
             // 向きが分からないときは、外れる前にいた所の 300m 先
-            targetAt = Navigator.backTarget(course, progress: engine.progress ?? 0, loc: loc)
+            // 戻る道に従わずに走り続けているときは、戻る先をだんだん先へずらす(同じ所へ U ターンで戻そうとし続けないように)
+            let p = engine.progress ?? 0
+            targetAt = Navigator.backTarget(course, progress: p, loc: loc, skip: back.skip(nextVia: course.nextVia(after: p).map { $0.at - p }))
+            back.tried()
         case .free(let f):
             targetAt = min(course.length, f.upperBound + 50)
         case .toStart(let at):
@@ -449,9 +478,13 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         // Apple の経路は今の向きを知らないので、いくつか出してもらい、今の進む向きのまま走り出せるものを選ぶ
         req.requestsAlternateRoutes = true
         let heading: Double? = loc.course >= 0 && loc.speed > 2 ? loc.course : nil
-        MKDirections(request: req).calculate { [weak self] res, err in
+        let asked = MKDirections(request: req)
+        directions = asked
+        asked.calculate { [weak self] res, err in
             DispatchQueue.main.async {
-                guard let self else { return }
+                // 取りやめた・頼み直したあとに届いた返事は使わない
+                guard let self, self.directions === asked else { return }
+                self.directions = nil
                 self.requesting = false
                 // 電波が弱いと返事が遅い。待っているあいだに案内を終えた・コースに戻った・一般道の区間を過ぎたなら使わない
                 guard self.active, self.engine === engine, self.stillNeeded(kind) else { return }
@@ -475,7 +508,9 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
                     }
                     return
                 }
-                let line = Navigator.line(of: route)
+                let goal: String
+                if case .toStart(let at) = kind { goal = at > 0 ? "コースに乗る所" : "スタート地点" } else { goal = "コースに戻る所" }
+                let line = Navigator.line(of: route, goal: goal)
                 self.detour = NaviEngine(line: line, isDetour: true)
                 self.detourKind = kind
                 self.detourLine = line
@@ -489,12 +524,16 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
                 case .toStart(let at): intro = at > 0 ? "コースまでの道を、アップルの経路で案内します" : "スタート地点までの道を、アップルの経路で案内します"
                 }
                 // どの経路も今の向きと逆(Uターンが要る)なら、そう言う(Apple の手順は経路の向きで右左を言うため)
+                var uturn = false
                 if let h = heading, let b = Navigator.startBearing(route), abs(angleDiff(b, h)) > 120 {
+                    uturn = true
                     intro += "。いまと逆の向きの道です。安全な所でUターンしてください"
                 } else if let s = line.steps.first(where: { $0.kind != "arrive" }) {
                     intro += "。\(NaviSpeech.distance(max(0, s.at)))先、\(s.text)"
                 }
-                self.say([intro])
+                self.log("detour", ["to": Int(targetAt), "uturn": uturn])
+                // 30 秒おきの頼み直しのたびに同じ知らせを言わない(曲がる所の案内は、経路に沿って別に言う)
+                if self.back.shouldSay(at: Date().timeIntervalSince1970) { self.say([intro]) }
                 self.updateBanner()
             }
         }
@@ -520,8 +559,8 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
 
     /// コースに戻る所(コースの距離 m)。外れる前にいた所の 300m〜5km 先のうち、
     /// いまの進む向きに 500m 進んだ所にいちばん近い所。向きが分からないときは 300m 先
-    static func backTarget(_ course: NaviLine, progress: Double, loc: CLLocation) -> Double {
-        let near = min(course.length, progress + 300)
+    static func backTarget(_ course: NaviLine, progress: Double, loc: CLLocation, skip: Double = BackPolicy.first) -> Double {
+        let near = min(course.length, progress + skip)
         guard loc.course >= 0, loc.speed > 2 else { return near }
         let r = loc.course * .pi / 180
         let lat = loc.coordinate.latitude + 500 * cos(r) / 110_950
@@ -529,7 +568,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         let front = GeoPoint(lat: lat, lon: lon)
         var best = (at: near, d: geoDistance(course.point(at: near), front))
         var m = near
-        while m <= min(course.length, progress + 5000) {
+        while m <= min(course.length, progress + skip + 4700) {
             let d = geoDistance(course.point(at: m), front)
             if d < best.d { best = (at: m, d: d) }
             m += 100
@@ -569,7 +608,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
     }
 
     /// Apple の経路を、案内する線にする(手順の文は日本語の「右折して…」など)
-    private static func line(of route: MKRoute) -> NaviLine {
+    private static func line(of route: MKRoute, goal: String) -> NaviLine {
         let n = route.polyline.pointCount
         let mp = route.polyline.points()
         var pts: [GeoPoint] = []
@@ -582,7 +621,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         var at = 0.0
         for s in route.steps {
             let text = s.instructions.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !text.isEmpty && at > 0 {
+            if !text.isEmpty && at > 0 && !NaviSpeech.isAppleArrival(text) {
                 let angle = Navigator.appleAngle(text)
                 steps.append(NaviLine.Step(at: at, kind: "apple", angle: angle, text: text, road: s.notice ?? ""))
             }
@@ -591,7 +630,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         if pts.count < 2, let first = pts.first { pts.append(first) }
         let len = zip(pts, pts.dropFirst()).reduce(0.0) { $0 + geoDistance($1.0, $1.1) }
         steps.removeAll { $0.at >= len - 25 }
-        steps.append(NaviLine.Step(at: len, kind: "arrive", angle: 0, text: "コースに戻る所", road: ""))
+        steps.append(NaviLine.Step(at: len, kind: "arrive", angle: 0, text: goal, road: ""))
         // 各点までの時間は、Apple の見積もり(expectedTravelTime)を道のりで配る
         var times: [Double] = [0]
         var d = 0.0
@@ -761,7 +800,9 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
 
     private func say(_ texts: [String], force: Bool = false) {
         let list = texts.filter { !$0.isEmpty }
-        guard !list.isEmpty, force || !muted else { return }
+        guard !list.isEmpty else { return }
+        for t in list { log("say", ["text": t, "silent": muted && !force]) }
+        guard force || !muted else { return }
         let volume = Float(AppSettings.shared.naviVolume)
         let duck = AppSettings.shared.naviDuck
         queue.async {
@@ -774,6 +815,8 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
             } catch {
                 NSLog("ナビの声のオーディオを設定できません: \(error)")
             }
+            self.reviveSpeech()
+            self.speechAsked = Date()
             for t in list {
                 let u = AVSpeechUtterance(string: t)
                 u.voice = AVSpeechSynthesisVoice(language: "ja-JP")
@@ -782,6 +825,49 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
                 self.synth.speak(u)
             }
         }
+    }
+
+    /// 読み上げが途中で止まったままなら、作り直す(queue の中で呼ぶ)。ほかのナビの声などに割り込まれると、
+    /// 読んでいる途中のまま進まなくなり、後の案内が全部並んだまま出ないことがある
+    private func reviveSpeech() {
+        defer { if !synth.isSpeaking { speechMoved = Date() } }
+        guard synth.isSpeaking, synth.isPaused || Date().timeIntervalSince(speechMoved) > 20 else { return }
+        log("revive", [:])
+        synth.delegate = nil
+        synth.stopSpeaking(at: .immediate)
+        synth = AVSpeechSynthesizer()
+        synth.delegate = self
+    }
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, willSpeakRangeOfSpeechString characterRange: NSRange, utterance: AVSpeechUtterance) {
+        queue.async { self.speechMoved = Date() }
+    }
+
+    /// 記録中なら、ナビの動き(言った文・外れた・経路を頼んだなど)を走行フォルダの navi.jsonl に1行ずつ残す
+    private func log(_ event: String, _ more: [String: Any]) {
+        let t = (Date().timeIntervalSince1970 * 10).rounded() / 10
+        let write = { [logQueue] in
+            guard let id = Recorder.shared.current?.id else { return }
+            var o = more
+            o["t"] = t
+            o["event"] = event
+            if let e = self.engine {
+                if let p = e.progress { o["at"] = Int(p) }
+                o["off"] = Int(e.offDistance)
+                o["offRoute"] = e.offRoute
+            }
+            guard var d = try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys]) else { return }
+            d.append(0x0A)
+            let file = LogStore.shared.dir(id).appendingPathComponent(NaviLog.fileName)
+            logQueue.async {
+                if !FileManager.default.fileExists(atPath: file.path) { FileManager.default.createFile(atPath: file.path, contents: nil) }
+                guard let h = try? FileHandle(forWritingTo: file) else { return }
+                h.seekToEndOfFile()
+                h.write(d)
+                try? h.close()
+            }
+        }
+        if Thread.isMainThread { write() } else { DispatchQueue.main.async(execute: write) }
     }
 
     /// 車窓スポット案内(ScenicGuide)の声。ナビの「声を出さない」に従う。ナビの案内を話している間は割り込まず後ろに並ぶ
@@ -802,6 +888,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        queue.async { self.speechMoved = Date() }
         restoreAudio()
     }
 
@@ -812,7 +899,8 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
     /// 読み終えたら、ほかの音の大きさを戻し、記録の合図の音(Beeper)の設定に戻す
     private func restoreAudio() {
         queue.asyncAfter(deadline: .now() + 0.3) {
-            guard !self.synth.isSpeaking else { return }
+            // 頼んだ直後は isSpeaking がまだ false のことがある。ここでオーディオを止めると、その案内が途中で止まったままになる
+            guard !self.synth.isSpeaking, Date().timeIntervalSince(self.speechAsked) > 0.8 else { return }
             let s = AVAudioSession.sharedInstance()
             try? s.setActive(false, options: .notifyOthersOnDeactivation)
             try? s.setCategory(.playback, mode: .default, options: [.mixWithOthers])
