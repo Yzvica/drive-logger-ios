@@ -299,8 +299,9 @@ final class LogStore: ObservableObject {
     /// unsent の判定には使わない(評価を足す前に送り終えた走行を、もう一度送らないため)
     /// rain_radar.jsonl・amedas.jsonl は記録中に取った雨雲レーダーとアメダス(RainFetcher・AmedasFetcher)。取れなかった走行には無い。
     /// replay.csv は地図の運転リプレイ用(評価と一緒に作る)
+    /// scenic.jsonl は車窓スポット案内、navi.jsonl はナビの動きの記録(あとで案内を確かめるため)
     static let uploadFiles = ["location.csv", "motion.csv", "pressure.csv", "evaluation.json", ReplayExport.fileName,
-                              RainRadar.fileName, Amedas.fileName, "meta.json"]
+                              RainRadar.fileName, Amedas.fileName, "scenic.jsonl", NaviLog.fileName, "meta.json"]
 
     private var evalCache: [String: Evaluation] = [:]
     /// evaluation.json が無かった走行(一覧を描くたびにファイルを探さないため)

@@ -70,6 +70,19 @@ do {
     n.reset()
     check("圏外の知らせを繰り返さない", times == [0, 120, 240] && n.failed(at: 310, hint: "x")?.contains("電波") == true, "\(times)")
 }
+do {
+    // 戻る道に従わずに走り続けると、戻る先を先へずらし、知らせは2分おきにする
+    var b = BackPolicy()
+    var skips: [Double] = []
+    for _ in 0..<6 { skips.append(b.skip(nextVia: nil)); b.tried() }
+    check("戻る先をずらす", skips == [300, 1500, 4000, 8000, 15000, 15000], "\(skips)")
+    b.reset()
+    var capped: [Double] = []
+    for _ in 0..<5 { capped.append(b.skip(nextVia: 2500)); b.tried() }
+    check("次の経由地はすぐには飛ばさない", capped == [300, 1500, 2500, 2500, 15000], "\(capped)")
+    let said = stride(from: 0.0, through: 270, by: 30).filter { b.shouldSay(at: $0) }
+    check("戻る道の知らせを繰り返さない", said == [0, 120, 240], "\(said)")
+}
 check("時間の書き方", NaviSpeech.durationLabel(35 * 60) == "35分" && NaviSpeech.durationLabel(125 * 60) == "2時間05分", NaviSpeech.durationLabel(125 * 60))
 do {
     // 東へ 2km の線(1km ごとの点)。地図の見積もり(ts)があればそれを使い、無ければ道の種類の目安

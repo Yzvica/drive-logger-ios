@@ -6,7 +6,7 @@ enum LogSplit {
     /// 時刻(先頭の列 unix_s)で分ける CSV。ヘッダーは両方に入れる
     static let csvFiles = ["location.csv", "motion.csv", "pressure.csv"]
     /// 両方にそのまま写すもの(雨雲レーダー・アメダスは時刻の幅が広いので、分けずに両方に置く)
-    static let copyFiles = ["rain_radar.jsonl", "amedas.jsonl"]
+    static let copyFiles = ["rain_radar.jsonl", "amedas.jsonl", "scenic.jsonl", "navi.jsonl"]
     /// 分けたら作り直す・取り直すもの(運転評価・トンネルの補い・天気)。両方から消す
     static let dropFiles = ["evaluation.json", "replay.csv", "location_filled.csv", "weather.json"]
 
