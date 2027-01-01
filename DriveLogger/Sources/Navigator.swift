@@ -220,6 +220,8 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
     private var synth = AVSpeechSynthesizer()
     /// 最後に読み上げが進んだ時刻(queue の中でだけ使う)
     private var speechMoved = Date.distantPast
+    /// 最後に読み上げを頼んだ時刻(queue の中でだけ使う)
+    private var speechAsked = Date.distantPast
     /// 走行フォルダの navi.jsonl への書き込み
     private let logQueue = DispatchQueue(label: "navi-log", qos: .utility)
     /// 読み上げとオーディオの切り替えはこの順番待ちで(メインスレッドを止めない)
@@ -230,6 +232,8 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
     /// Apple の経路で行く先(コースの距離 m)。残りの時間を「経路の残り + そこからのコースの時間」で出す
     private var detourTargetAt: Double?
     private var requesting = false
+    /// 頼んでいる Apple の経路。返事が来ないままのことがあるので、40 秒で取りやめて頼み直す
+    private var directions: MKDirections?
     private var lastRequest = Date.distantPast
     /// Apple の経路を頼んだ一般道の区間(始めの距離)
     private var freeRequested = Set<Int>()
@@ -271,6 +275,9 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         detourKind = nil
         detourLine = nil
         detourTargetAt = nil
+        directions?.cancel()
+        directions = nil
+        requesting = false
         freeRequested = []
         toStartFailSaid = false
         noRoute.reset()
@@ -393,6 +400,12 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
 
     /// コースから外れた・一般道の区間が近いときに、Apple の経路を頼む
     private func planDetour() {
+        if requesting, Date().timeIntervalSince(lastRequest) > 40 {
+            log("timeout", [:])
+            directions?.cancel()
+            directions = nil
+            requesting = false
+        }
         guard let engine, let course, !requesting else { return }
         // 始めたときにコースから離れている: スタート地点(遠くから途中で始め直したときは、近いコースの所)まで Apple の経路で
         if !engine.joined, let a = engine.approach {
@@ -465,9 +478,13 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         // Apple の経路は今の向きを知らないので、いくつか出してもらい、今の進む向きのまま走り出せるものを選ぶ
         req.requestsAlternateRoutes = true
         let heading: Double? = loc.course >= 0 && loc.speed > 2 ? loc.course : nil
-        MKDirections(request: req).calculate { [weak self] res, err in
+        let asked = MKDirections(request: req)
+        directions = asked
+        asked.calculate { [weak self] res, err in
             DispatchQueue.main.async {
-                guard let self else { return }
+                // 取りやめた・頼み直したあとに届いた返事は使わない
+                guard let self, self.directions === asked else { return }
+                self.directions = nil
                 self.requesting = false
                 // 電波が弱いと返事が遅い。待っているあいだに案内を終えた・コースに戻った・一般道の区間を過ぎたなら使わない
                 guard self.active, self.engine === engine, self.stillNeeded(kind) else { return }
@@ -799,6 +816,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
                 NSLog("ナビの声のオーディオを設定できません: \(error)")
             }
             self.reviveSpeech()
+            self.speechAsked = Date()
             for t in list {
                 let u = AVSpeechUtterance(string: t)
                 u.voice = AVSpeechSynthesisVoice(language: "ja-JP")
@@ -881,7 +899,8 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
     /// 読み終えたら、ほかの音の大きさを戻し、記録の合図の音(Beeper)の設定に戻す
     private func restoreAudio() {
         queue.asyncAfter(deadline: .now() + 0.3) {
-            guard !self.synth.isSpeaking else { return }
+            // 頼んだ直後は isSpeaking がまだ false のことがある。ここでオーディオを止めると、その案内が途中で止まったままになる
+            guard !self.synth.isSpeaking, Date().timeIntervalSince(self.speechAsked) > 0.8 else { return }
             let s = AVAudioSession.sharedInstance()
             try? s.setActive(false, options: .notifyOthersOnDeactivation)
             try? s.setCategory(.playback, mode: .default, options: [.mixWithOthers])
