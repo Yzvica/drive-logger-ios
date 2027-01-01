@@ -182,10 +182,24 @@ do {
     let cv = line.curves[0]
     check("次のカーブ", line.nextCurve(after: 0) != nil && line.nextCurve(after: cv.apex)?.apex == cv.apex && line.nextCurve(after: cv.end + 1) == nil && line.nextCurve(after: 0, within: 200) == nil,
           String(format: "%.0f〜%.0f", cv.start, cv.end))
-    // 高速道路・一般道の区間のカーブは出さない
-    let pts = line.pts
-    let onExp = NaviLine(pts: pts, steps: [], exp: [0...line.length])
-    check("高速道路のカーブは出さない", onExp.curves.isEmpty, "\(onExp.curves.count)")
+    // 一般道(点線)の区間のカーブは出さない
+    check("一般道の区間のカーブは出さない", NaviLine(pts: line.pts, steps: [], free: [0...line.length]).curves.isEmpty, "")
+    // 高速道路は R400 まで出す。同じカーブは 1 つだけ
+    for (r, turn) in [(50.0, 180.0), (100, 90), (200, 60), (300, 45), (380, 60), (450, 60), (1000, 40)] {
+        let e = arcLine(radius: r, turn: turn)
+        let on = NaviLine(pts: e.pts, steps: [], exp: [0...e.length])
+        let c = on.nextCurve(after: 0)
+        check("高速道路のカーブ R\(Int(r))", r > 400 ? c == nil : on.curves.count == 1 && c.map { abs($0.radius - r) <= r * 0.12 && abs($0.angle - turn) < 15 && $0.onExp } == true,
+              on.curves.map { String(format: "%.1fm %.0f度", $0.radius, $0.angle) }.joined(separator: " / "))
+    }
+    // 分かれ道の案内がカーブの途中(いちばんきつい所から離れた所)にあっても出す。つなぎ目の折り返しは出さない
+    let e = arcLine(radius: 300, turn: 60)
+    let apex = NaviLine(pts: e.pts, steps: [], exp: [0...e.length]).curves.first?.apex ?? 0
+    let fork = NaviLine(pts: e.pts, steps: [NaviLine.Step(at: apex + 100, kind: "jct", angle: -30, text: "左方向", road: "")], exp: [0...e.length])
+    check("高速道路の分かれ道のあるカーブ", fork.nextCurve(after: 0) != nil, "\(fork.curves.count)")
+    let back = [(0.0, 0.0), (500.0, 0.0), (502.0, 3.0), (0.0, 8.0)].map { GeoPoint(lat: 35 + $0.1 / 110_950, lon: 139 + $0.0 / 91_190) }
+    let fold = NaviLine(pts: back, steps: [], exp: [0...2000])
+    check("高速道路の折り返しはカーブにしない", fold.curves.isEmpty, "\(fold.curves.count)")
     // S 字: 右 R30 → 左 R30 が続くとき、続くカーブを出す
     let kx = 111_320 * cos(35.0 * .pi / 180), ky = 110_950.0
     var xy: [(Double, Double)] = [(0, 0), (300, 0)]
@@ -205,13 +219,15 @@ for name in ["exp", "free"] {
         check("\(name) 読み込み", false, url.path)
         continue
     }
-    // 山道のカーブ: 下道のみ(静岡県道389号などのつづら折り)はきついカーブが多い。高速道路の区間は出さない
+    // 山道のカーブ: 下道のみ(静岡県道389号などのつづら折り)はきついカーブが多い。高速道路(伊勢湾岸道・東名など 290km)は緩いので、出すのは数か所だけ
     let shown = line.curves.filter(\.shown)
     if name == "free" {
         check("free 山道のカーブ", shown.count > 500 && shown.filter { $0.radius <= 30 }.count > 100 && !shown.contains { $0.radius < 4 } && zip(line.curves, line.curves.dropFirst()).allSatisfy { $0.0.end <= $0.1.start + 0.5 },
               "出すカーブ \(shown.count)・R30 以下 \(shown.filter { $0.radius <= 30 }.count)・最小 R\(Int(shown.map(\.radius).min() ?? 0))")
     } else {
-        check("exp 高速道路のカーブは出さない", !shown.contains { c in line.exp.contains { $0.contains(c.apex) } }, "出すカーブ \(shown.count)")
+        let on = shown.filter(\.onExp)
+        check("exp 高速道路のカーブは出しすぎない", (1...15).contains(on.count) && on.allSatisfy { $0.radius >= 30 && $0.radius <= 400 },
+              on.map { String(format: "%@ %.0f度 %.1fkm", $0.label, $0.angle, $0.start / 1000) }.joined(separator: " / "))
     }
     check("\(name) 長さ", abs(line.length - g.length) < g.length * 0.01, "\(Int(line.length)) m / 地図 \(Int(g.length)) m")
     // 所要時間の見積もりが無い古いデータは、道の種類の目安(高速 80・下道 38km/h)。高速ありは約4時間、下道のみは9時間台
