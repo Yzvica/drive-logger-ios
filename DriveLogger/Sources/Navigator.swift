@@ -145,7 +145,7 @@ struct NaviBanner: Equatable {
     var lanes: [NaviLaneMark] = []
     /// その次の案内(「その先」)。無ければ text が空
     var then = NaviThen()
-    /// 次のカーブ(山道で半径と目安の速さを出す)。600m 先までに無ければ nil
+    /// 次のカーブ(半径と目安の速さを出す)。600m(速いときは 30 秒ぶん)先までに無ければ nil
     var curve: NaviCurveMark?
 }
 
@@ -721,14 +721,15 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
 
     /// 次のカーブの表示。p はコースの上の位置(m)、speed は今の速さ(m/s。わからなければ負)
     static func curveMark(_ line: NaviLine, at p: Double, speed: Double) -> NaviCurveMark? {
-        guard let c = line.nextCurve(after: p) else { return nil }
+        // 速いほど手前から: 30 秒ぶん(100 km/h で 830m)。遅いときは 600m
+        guard let c = line.nextCurve(after: p, within: max(600, speed * 30)) else { return nil }
         let d = max(0, c.start - p)
         let a = abs(c.angle)
         let icon = a >= 150 ? (c.isRight ? "arrow.uturn.right" : "arrow.uturn.left")
             : a >= 60 ? (c.isRight ? "arrow.turn.up.right" : "arrow.turn.up.left")
             : (c.isRight ? "arrow.up.right" : "arrow.up.left")
         let level = c.radius <= 30 ? 2 : c.radius <= 60 ? 1 : 0
-        let fast = speed >= 0 && d <= 200 && speed * 3.6 >= Double(c.targetKmh + 5)
+        let fast = speed >= 0 && d <= max(200, speed * 10) && speed * 3.6 >= Double(c.targetKmh + 5)
         var then = ""
         if let n = line.curve(after: c) {
             then = "続いて \(n.isRight ? "右" : "左") \(n.radiusLabel)・\(n.targetKmh)"

@@ -172,7 +172,7 @@ struct NaviRunView: View {
                 .background(b.detour ? Color(red: 0.32, green: 0.12, blue: 0.4) : Color(red: 0.02, green: 0.25, blue: 0.14))
             }
 
-            // 次のカーブ(山道)。半径と、区間採点のカーブが満点になる横G 0.15G で回れる速さの目安
+            // 次のカーブ(山道・高速道路)。半径と、区間採点のカーブが満点になる横G 0.15G で回れる速さの目安
             if let c = b.curve {
                 HStack(spacing: 8) {
                     Image(systemName: c.icon).font(.system(size: 22, weight: .bold)).frame(width: 30)
