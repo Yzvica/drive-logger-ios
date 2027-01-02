@@ -262,6 +262,27 @@ struct NaviLine {
         return name
     }
 
+    /// Apple の経路を頼む一般道の区間。途中に経由地(岬や駅に寄って同じ道を戻る、など)があればそこで分ける。
+    /// 分けないと、出る所と戻る所が同じ点なので、経由地に寄らずに素通りする経路になる。
+    /// 短い区間(300m 以下)は線のままでも迷わないので入れない
+    var appleLegs: [ClosedRange<Double>] {
+        free.flatMap { f -> [ClosedRange<Double>] in
+            var out: [ClosedRange<Double>] = []
+            var from = f.lowerBound
+            for v in via where v > from + 30 && v < f.upperBound - 30 {
+                out.append(from...v)
+                from = v
+            }
+            out.append(from...f.upperBound)
+            return out
+        }.filter { $0.upperBound - $0.lowerBound > 300 }
+    }
+
+    /// 区間の終わりが、一般道の途中の経由地か(そこまで行って、先の区間はあらためて頼む)
+    func endsAtVia(_ leg: ClosedRange<Double>) -> Bool {
+        via.contains { abs($0 - leg.upperBound) < 1 } && free.contains { $0.lowerBound <= leg.upperBound && $0.upperBound > leg.upperBound + 1 }
+    }
+
     func inFree(_ m: Double) -> ClosedRange<Double>? { free.first { $0.contains(m) } }
 
     struct Match {
