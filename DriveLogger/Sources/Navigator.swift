@@ -237,6 +237,10 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
     private var lastRequest = Date.distantPast
     /// Apple の経路を頼んだ一般道の区間(始めの距離)
     private var freeRequested = Set<Int>()
+    /// 目的地に着いた時刻
+    private var arrivedAt: Date?
+    /// 「目的地に着きました」を出しておく時間(秒)。過ぎたらナビを終える
+    private static let arrivalShown = 60.0
     private var timer: Timer?
     private var spoke = false
     /// スタート地点までの道を探せなかったと言ったか(何度も言わない)
@@ -279,6 +283,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         directions = nil
         requesting = false
         freeRequested = []
+        arrivedAt = nil
         toStartFailSaid = false
         noRoute.reset()
         back.reset()
@@ -339,7 +344,11 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         let heading: Double? = loc.course >= 0 ? loc.course : nil
         let t = loc.timestamp.timeIntervalSince1970
         var says = engine.update(p, speed: loc.speed, heading: heading, hAcc: loc.horizontalAccuracy, time: t)
-        if let d = detour {
+        if engine.arrived {
+            // 着いたあとは道を探さない(着いた場所から走り出すと、終わったコースへ戻す案内が続いていた)
+            says = says.filter { $0.contains("到着") }
+            finishArrival()
+        } else if let d = detour {
             let ds = d.update(p, speed: loc.speed, heading: heading, hAcc: loc.horizontalAccuracy, time: t)
             // Apple の経路で案内しているあいだは、コースの案内は「戻りました」「到着」だけ言う
             says = says.filter { $0.contains("戻りました") || $0.contains("到着") } + ds
@@ -348,7 +357,13 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
             // 温泉などに寄って来た道を引き返した)ときも、今の向きで頼み直す(そのままだと右左が逆の案内になる)
             if detour != nil, let k = detourKind,
                (d.offDistance > 80 && Date().timeIntervalSince(lastRequest) > 30) || (d.wrongWay && Date().timeIntervalSince(lastRequest) > 15) {
-                requestDetour(k)
+                // 一般道の途中からコースごと外れたら、一般道の終わりに戻そうとし続けず、戻る先を先へずらす
+                if case .free(let f) = k, engine.offRoute {
+                    freeRequested.remove(Int(f.lowerBound))
+                    requestDetour(.back)
+                } else {
+                    requestDetour(k)
+                }
             }
         } else {
             planDetour()
@@ -387,11 +402,35 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         NSLog("ナビの位置: \(error)")
     }
 
+    /// 目的地に着いたあと。戻る道の案内をやめ、「着きました」をしばらく出してからナビを終える。終えたら true
+    @discardableResult
+    private func finishArrival() -> Bool {
+        guard let at = arrivedAt else {
+            arrivedAt = Date()
+            log("arrive", [:])
+            directions?.cancel()
+            directions = nil
+            requesting = false
+            detour = nil
+            detourKind = nil
+            detourLine = nil
+            detourTargetAt = nil
+            return false
+        }
+        guard Date().timeIntervalSince(at) >= Navigator.arrivalShown else { return false }
+        stop(silent: true)
+        return true
+    }
+
     private func tick() {
         guard active, let engine else { return }
         let t = Date().timeIntervalSince1970
         var says = engine.tick(time: t)
-        if let d = detour { says = d.tick(time: t) }
+        if engine.arrived {
+            if finishArrival() { return }
+        } else if let d = detour {
+            says = d.tick(time: t)
+        }
         say(says)
         updateBanner()
     }
