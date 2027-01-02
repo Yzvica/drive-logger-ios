@@ -418,7 +418,7 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         }
         guard let p = engine.progress else { return }
         // 一般道の区間の 700m 手前(短い区間は直線のままでも迷わないので頼まない)
-        if let f = course.free.first(where: { $0.upperBound - $0.lowerBound > 300 && $0.lowerBound - p < 700 && $0.upperBound > p + 50 }),
+        if let f = course.appleLegs.first(where: { $0.lowerBound - p < 700 && $0.upperBound > p + 50 }),
            !freeRequested.contains(Int(f.lowerBound)), Date().timeIntervalSince(lastRequest) > 20 {
             freeRequested.insert(Int(f.lowerBound))
             requestDetour(.free(f))
@@ -464,7 +464,8 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
             targetAt = Navigator.backTarget(course, progress: p, loc: loc, skip: back.skip(nextVia: course.nextVia(after: p).map { $0.at - p }))
             back.tried()
         case .free(let f):
-            targetAt = min(course.length, f.upperBound + 50)
+            // 経由地まではちょうどそこまで(50m 先にすると、もう戻りの道になる)
+            targetAt = course.endsAtVia(f) ? f.upperBound : min(course.length, f.upperBound + 50)
         case .toStart(let at):
             targetAt = at
         }
@@ -509,7 +510,11 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
                     return
                 }
                 let goal: String
-                if case .toStart(let at) = kind { goal = at > 0 ? "コースに乗る所" : "スタート地点" } else { goal = "コースに戻る所" }
+                switch kind {
+                case .toStart(let at): goal = at > 0 ? "コースに乗る所" : "スタート地点"
+                case .free(let f): goal = course.endsAtVia(f) ? "経由地" : "コースに戻る所"
+                case .back: goal = "コースに戻る所"
+                }
                 let line = Navigator.line(of: route, goal: goal)
                 self.detour = NaviEngine(line: line, isDetour: true)
                 self.detourKind = kind
@@ -704,7 +709,13 @@ final class Navigator: NSObject, ObservableObject, CLLocationManagerDelegate, AV
             b.distance = NaviSpeech.label(d)
             var arriveText = "目的地"
             if detour != nil {
-                if case .toStart(let at)? = detourKind { arriveText = at > 0 ? "コースに乗る所" : "スタート地点" } else { arriveText = "コースに戻る所" }
+                if case .toStart(let at)? = detourKind {
+                    arriveText = at > 0 ? "コースに乗る所" : "スタート地点"
+                } else if case .free(let f)? = detourKind, course.endsAtVia(f) {
+                    arriveText = "経由地"
+                } else {
+                    arriveText = "コースに戻る所"
+                }
             }
             b.text = s.kind == "arrive" ? arriveText : s.text
             b.road = s.road

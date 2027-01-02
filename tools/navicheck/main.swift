@@ -407,4 +407,29 @@ do {
         check("Apple の経路の終わり \(goal)", e.arrived && said.contains { $0.contains(goal) } && !said.contains { $0.contains("目的地") }, said.joined(separator: " | "))
     }
 }
+// 岬や駅に寄って同じ道を戻る一般道は、経由地で分けて Apple の経路を頼む(分けないと、出る所と戻る所が同じ点なので素通りする)
+do {
+    let south = GeoPoint(lat: 43.37, lon: 145.81), fork = GeoPoint(lat: 43.38, lon: 145.81), cape = GeoPoint(lat: 43.38, lon: 145.8162), goal = GeoPoint(lat: 43.39, lon: 145.81)
+    let a = geoDistance(south, fork), b = a + geoDistance(fork, cape), c = b + geoDistance(cape, fork)
+    let course = NaviLine(pts: [south, fork, cape, fork, goal], steps: [
+        NaviLine.Step(at: a, kind: "free", angle: 0, text: "ここから一般道の区間", road: ""),
+        NaviLine.Step(at: c, kind: "road", angle: 90, text: "右折", road: ""),
+        NaviLine.Step(at: c + geoDistance(fork, goal), kind: "arrive", angle: 0, text: "目的地", road: ""),
+    ], free: [a...c], via: [cape])
+    let legs = course.appleLegs
+    check("一般道の途中の経由地で分ける", legs.count == 2 && abs(legs[0].upperBound - b) < 1 && abs(legs[1].lowerBound - b) < 1 && course.endsAtVia(legs[0]) && !course.endsAtVia(legs[1]), "\(legs)")
+    let plain = NaviLine(pts: [south, fork, goal], steps: [], free: [a...(a + 500)])
+    check("経由地が無ければ分けない", plain.appleLegs.count == 1 && !plain.endsAtVia(plain.appleLegs[0]), "\(plain.appleLegs)")
+    // 経由地に停まって戻るあいだ、位置が行きから戻りへ進む
+    let e = NaviEngine(line: course)
+    var t = 0.0
+    var bad = ""
+    for m in stride(from: 0.0, through: course.length, by: 10) {
+        _ = e.update(course.point(at: m), speed: 10, heading: course.bearing(at: m), hAcc: 8, time: t)
+        t += 1
+        if abs(m - b) < 5 { for _ in 0..<60 { _ = e.update(cape, speed: 0, heading: nil, hAcc: 8, time: t); t += 1 } }
+        if m > b + 60, abs((e.progress ?? 0) - m) > 40 { bad += " \(Int(m)):\(Int(e.progress ?? -1))" }
+    }
+    check("経由地に寄って戻る", bad.isEmpty && e.arrived, bad)
+}
 exit(failed ? 1 : 0)
